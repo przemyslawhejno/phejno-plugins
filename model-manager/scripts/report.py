@@ -29,9 +29,15 @@ def parse_time(stamp):
     return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else None
 
 
+def message_of(entry):
+    """The entry's message dict; system entries (permission_denied, api_error) carry a plain string there."""
+    message = entry.get("message") if isinstance(entry, dict) else None
+    return message if isinstance(message, dict) else {}
+
+
 def count_activity(entry, activity, tool_ids):
     """Count Agent dispatches by model and effort, and hook denials."""
-    content = (entry.get("message") or {}).get("content")
+    content = message_of(entry).get("content")
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
             continue
@@ -56,7 +62,9 @@ def scan(path, totals, gaps, activity, tool_ids, since):
             entry = json.loads(line)
         except ValueError:
             continue
-        message = entry.get("message") or {}
+        if not isinstance(entry, dict):
+            continue
+        message = message_of(entry)
         stamp = entry.get("timestamp")
         now = parse_time(stamp)
         if now and now < since:
@@ -133,4 +141,5 @@ def main():
     print(f"dispatches denied by the hook: {activity['denials']['all']}")
 
 
-main()
+if __name__ == "__main__":
+    main()
