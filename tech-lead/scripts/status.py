@@ -5,6 +5,7 @@ Run from a SessionStart hook with --brief, so --brief must never raise or break 
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -177,8 +178,22 @@ def _codemap_facts(root: Path) -> dict:
     }
 
 
+def _codemap_disabled(root: Path) -> bool:
+    """The project turned the claude-codemap plugin off on purpose: stop proposing it."""
+    try:
+        data = json.loads(_read_text(Path(root) / ".claude" / "settings.json") or "{}")
+    except ValueError:
+        return False
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    if not isinstance(plugins, dict):
+        return False
+    return any(k.split("@")[0] == "claude-codemap" and v is False for k, v in plugins.items())
+
+
 def _codemap_proposal(root: Path, facts: dict):
     if not facts["index"]:
+        if _codemap_disabled(root):
+            return None
         files = [p for p in _git(root, "ls-files", "-z").split("\0") if p]
         n = sum(1 for p in files if _is_code_file(p))
         if n >= CODEMAP_MIN_FILES:

@@ -105,6 +105,15 @@ class CodemapTests(unittest.TestCase):
         self.assertEqual(self.lines(), [
             "Codemap: none for 30 code files \u2014 propose /codemap (claude-codemap plugin)"])
 
+    def test_no_proposal_when_project_disabled_codemap(self):
+        settings = Path(self.repo, ".claude", "settings.json")
+        settings.write_text('{"enabledPlugins": {"claude-codemap@phejno-plugins": false}}',
+                            encoding="utf-8")
+        try:
+            self.assertEqual(self.lines(), [])
+        finally:
+            settings.unlink()
+
     def test_pending_update_and_rebuild_and_missing_symbols(self):
         self.build(pending=20)
         self.assertEqual(self.lines(), ["Codemap: 20 pending \u2014 propose /codemap update"])
