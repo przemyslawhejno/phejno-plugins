@@ -6,6 +6,7 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "tech-lead"
 SKILL = SKILL_DIR / "SKILL.md"
 LAYOUT = SKILL_DIR / "layout.md"
+WATCH = SKILL_DIR.parent / "watch" / "SKILL.md"
 
 REQUIRED_IN_SKILL = [
     "model-manager:model-manager",
@@ -130,6 +131,23 @@ REQUIRED_SUPERDESIGN_IN_LAYOUT = [
     "!.superdesign/design-system.md",
     "Design system: .superdesign/design-system.md",
     ".tech-lead/superdesign-consent",
+]
+
+REQUIRED_IN_WATCH = [
+    "once per session",
+    "every hour",
+    "CronCreate",
+    "/loop",
+    "wave checkpoint",
+    "ledger.py next",
+    "docs/watch.md",
+    "when present",
+    "Interval:",
+    "one line",
+    "journal.md",
+    "never asks the user a question",
+    "never treats its own firing as user input or approval",
+    "model-manager:model-manager",
 ]
 
 
@@ -297,6 +315,23 @@ class SkillDocsTest(unittest.TestCase):
     def test_no_model_switch(self):
         for path in (SKILL, LAYOUT):
             self.assertNotIn("/model ", read(path), str(path))
+
+
+class WatchSkillTest(unittest.TestCase):
+    def test_frontmatter(self):
+        fm = frontmatter(read(WATCH))
+        self.assertEqual(set(fm), {"name", "description"})
+        self.assertEqual(fm["name"], "watch")
+        self.assertTrue(fm["description"].startswith("Use when"))
+
+    def test_mentions_required_items(self):
+        text = read(WATCH)
+        self.assertEqual([s for s in REQUIRED_IN_WATCH if s not in text], [])
+
+    def test_sections_and_length(self):
+        text = read(WATCH)
+        self.assertEqual(headings(text), ["Setup", "Check", "React", "Answer", "Limits", "Stop or change"])
+        self.assertLess(len(text.splitlines()), 80)
 
 
 if __name__ == "__main__":
