@@ -16,7 +16,8 @@ DESC = (
     "capable model to each, delegates, reviews and verifies; adds hygiene passes, "
     "expert panels and UI/UX review; keeps project docs, status and backlog in "
     "one hierarchy; periodic status reports with questions for the owner asked as "
-    "choices without stopping work; optional superdesign mockup provider"
+    "choices without stopping work; hourly watch over agents, long runs and the "
+    "machine; optional superdesign mockup provider"
 )
 
 
@@ -36,7 +37,7 @@ class PackagingTests(unittest.TestCase):
         d = load(PLUGIN / ".claude-plugin" / "plugin.json")
         self.assertEqual(d["name"], "tech-lead")
         self.assertEqual(d["description"], DESC)
-        self.assertEqual(d["version"], "0.4.1")
+        self.assertEqual(d["version"], "0.5.0")
         self.assertEqual(d["author"]["name"], "Przemyslaw Hejno")
 
     def test_marketplace_entry_matches_plugin(self):
@@ -75,6 +76,7 @@ class PackagingTests(unittest.TestCase):
             self.assertTrue((d / n).is_file(), n)
         for n in set(re.findall(r"\.\./\.\./scripts/([\w-]+\.py)", text)):
             self.assertTrue((PLUGIN / "scripts" / n).is_file(), n)
+        self.assertTrue((PLUGIN / "skills" / "watch" / "SKILL.md").is_file())
 
     def test_lenses_match_ledger_core(self):
         d = PLUGIN / "skills" / "tech-lead"
@@ -85,7 +87,7 @@ class PackagingTests(unittest.TestCase):
 
     def test_readmes(self):
         r = (PLUGIN / "README.md").read_text(encoding="utf-8")
-        for s in ("/tech-lead:run", "model-manager", "superpowers", "TECH_LEAD_STATUS", "The lenses are `security`", "`kind: hygiene`", "WCAG 2.2", '"schema": 2', "`## Codemap` section"):
+        for s in ("/tech-lead:run", "model-manager", "superpowers", "TECH_LEAD_STATUS", "The lenses are `security`", "`kind: hygiene`", "WCAG 2.2", '"schema": 2', "`## Codemap` section", "tech-lead:watch", "docs/watch.md"):
             self.assertIn(s, r)
         for s in ("superdesign", "/plugin marketplace add superdesigndev/superdesign-skill", "npx --yes @superdesign/cli@latest login", "credits"):
             self.assertIn(s, r)

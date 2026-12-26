@@ -72,6 +72,7 @@ REQUIRED_IN_SKILL = [
     "Questions without stopping",
     "status-report:status-report",
     "AskUserQuestion",
+    "tech-lead:watch",
 ]
 
 SECTIONS = [
@@ -214,6 +215,12 @@ class SkillDocsTest(unittest.TestCase):
         self.assertIn("## Project docs\nWork is tracked in docs/initiatives/<date>-<topic>/ (spec, plan, ledger, journal);\n"
                       "status in docs/STATUS.md, open work in docs/backlog.md.\n"
                       "Save superpowers specs and plans into the initiative folder, not docs/superpowers/.", layout)
+
+    def test_watch_is_set_at_every_start(self):
+        start = read(SKILL).split("## Start of work")[1].split("## Process")[0]
+        for s in ("tech-lead:watch", "new or resumed", "after compaction", "without asking"):
+            self.assertIn(s, start)
+        self.assertIn("docs/watch.md", read(LAYOUT))
 
     def test_length(self):
         self.assertLess(len(read(SKILL).splitlines()), 300)

@@ -29,6 +29,7 @@ Where documents live, their formats and how state is derived: `layout.md` in thi
 5. `/tech-lead:run --auto`, or the user saying beforehand that the work should go from plan to goal without stopping, means autopilot (step 9). Record it in `journal.md`.
 6. When the project has documents under `docs/superpowers/`, offer once to move them (see `layout.md`). Never move them silently.
 7. Add the `## Project docs` section from `layout.md` (create the file if needed) and commit it with the initiative, unless `CLAUDE.md` already routes specs and plans to `docs/initiatives/` anywhere in the file (any section, any wording naming `docs/initiatives/`); then leave the file unchanged. When `CLAUDE.md` has uncommitted changes, show the user the section and ask before touching the file.
+8. Load `tech-lead:watch` and set the watch up, at every start of work, new or resumed, and after compaction, without asking the user.
 
 ## Process
 
@@ -163,7 +164,7 @@ Questions for the user never stop work that does not depend on them.
 - **One queue.** Keep open questions, doubts and discrepancies in one list: the project's tracker when `CLAUDE.md` names one, otherwise `## Open questions` in `journal.md`. Each entry has the question, why it matters, what it blocks, the options and your recommendation. Never record a question, or your own reading of an answer, as a decision; mark your reading as yours until the user confirms it.
 - **One decision in force.** When an answer replaces an earlier decision, record it once as the decision in force and mark every earlier one as superseded in the same pass, wherever it is written (queue, journal, rule sources, documents, labels), so that two colliding decisions never stand side by side. When the data cannot follow at once, say which part still shows the old decision and track that as a task, not as an open question.
 - **Status report.** Report where the work stands:
-  - periodically: every 3 hours of an autonomous or long session, or the interval the user sets; schedule a recurring prompt once, with CronCreate or `/loop`, and say how to stop it;
+  - periodically: every 3 hours of an autonomous or long session, or the interval the user sets; schedule a recurring prompt once, with CronCreate or `/loop`, and say how to stop it. The watch (`tech-lead:watch`) is separate: it is for the session, not a report;
   - in short form after a wave checkpoint, a release or a closed stage;
   - in full whenever the user asks.
 
@@ -214,7 +215,7 @@ Your turns are the main cost of the top model.
 - Every artifact lives inside the project directory, in the hierarchy of `layout.md`, unless the user says otherwise. Never under `docs/superpowers/`.
 - Whenever you create or update an artifact, give the user its full absolute path, one per line, never shortened or relative. Gate messages, wave summaries, the finish report and the session-start proposal list the absolute paths of the artifacts they mention (spec, mockup, plan, ledger, journal, status, ADRs, research reports, logs).
 - Every subagent brief carries `Never invoke the superdesign skill or the superdesign CLI.` and asks for the absolute paths of the files it created or changed. When `.claude/codemap/` has an index, every brief carries one line with the absolute paths of `INDEX.md` and `symbols.md`, never index content, saying the index is read-only for subagents: navigate with it, never edit topic files, `symbols.md` or `pending.md`.
-- Plan review report: `research/plan-review.md` in the initiative folder. Inventory: `research/hygiene-candidates-<wave>.md`. Lens reports: `research/lens-<lens>-<wave>.md`; re-review reports: `research/lens-<lens>-<wave>-fix<n>.md`. Out-of-scope work: `docs/backlog.md`. Lane worktrees: `.worktrees/`. Spikes, logs and harness output: `.tech-lead/scratch/`.
+- Plan review report: `research/plan-review.md` in the initiative folder. Inventory: `research/hygiene-candidates-<wave>.md`. Lens reports: `research/lens-<lens>-<wave>.md`; re-review reports: `research/lens-<lens>-<wave>-fix<n>.md`. Out-of-scope work: `docs/backlog.md`. The project's extra watch checks: `docs/watch.md`. Lane worktrees: `.worktrees/`. Spikes, logs and harness output: `.tech-lead/scratch/`.
 - Briefs for subagents are in this directory: `scout-prompt.md`, `mockup-prompt.md`, `batch-review-prompt.md`, `plan-review-prompt.md`, `inventory-prompt.md`, `lens-review-prompt.md`. Fill their `{{NAME}}` placeholders with absolute paths. Briefs for experts that use `design:design-critique`, `design:accessibility-review`, `design:ux-copy` or `design:design-system` give them the mockup path and the harness output and forbid questions to the user.
 
 ## Suite timing
