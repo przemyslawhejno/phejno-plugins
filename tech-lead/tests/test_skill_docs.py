@@ -72,7 +72,6 @@ REQUIRED_IN_SKILL = [
     "Questions without stopping",
     "status-report:status-report",
     "AskUserQuestion",
-    "tech-lead:watch",
 ]
 
 SECTIONS = [
@@ -136,6 +135,7 @@ REQUIRED_SUPERDESIGN_IN_LAYOUT = [
 
 REQUIRED_IN_WATCH = [
     "once per session",
+    "List the session's scheduled prompts",
     "every hour",
     "CronCreate",
     "/loop",
@@ -144,9 +144,11 @@ REQUIRED_IN_WATCH = [
     "docs/watch.md",
     "when present",
     "Interval:",
-    "one line",
+    "Nothing changed: one line",
     "journal.md",
     "never asks the user a question",
+    "never produces the owner's status report",
+    "never starts work outside the approved plan",
     "never treats its own firing as user input or approval",
     "model-manager:model-manager",
 ]
@@ -218,9 +220,15 @@ class SkillDocsTest(unittest.TestCase):
 
     def test_watch_is_set_at_every_start(self):
         start = read(SKILL).split("## Start of work")[1].split("## Process")[0]
-        for s in ("tech-lead:watch", "new or resumed", "after compaction", "without asking"):
-            self.assertIn(s, start)
+        step = [line for line in start.splitlines() if "tech-lead:watch" in line]
+        self.assertEqual(len(step), 1)
+        for s in ("new or resumed", "after compaction", "without asking"):
+            self.assertIn(s, step[0])
         self.assertIn("docs/watch.md", read(LAYOUT))
+
+    def test_finish_ends_the_watch(self):
+        finish = read(SKILL).split("12. **Finish.**")[1].split("### Ledger format")[0]
+        self.assertIn("end the watch as `tech-lead:watch` says (End)", finish)
 
     def test_length(self):
         self.assertLess(len(read(SKILL).splitlines()), 300)
@@ -337,7 +345,7 @@ class WatchSkillTest(unittest.TestCase):
 
     def test_sections_and_length(self):
         text = read(WATCH)
-        self.assertEqual(headings(text), ["Setup", "Check", "React", "Answer", "Limits", "Stop or change"])
+        self.assertEqual(headings(text), ["Setup", "Check", "React", "Answer", "Limits", "Stop, change or end"])
         self.assertLess(len(text.splitlines()), 80)
 
 

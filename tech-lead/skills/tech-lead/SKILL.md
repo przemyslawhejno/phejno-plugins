@@ -71,7 +71,7 @@ Where documents live, their formats and how state is derived: `layout.md` in thi
     - When `.claude/codemap/` exists, bring it up to date: `/codemap update` when pending, plain `/codemap` when the action was `rebuild` or the initiative moved or renamed modules. In autopilot run it, otherwise propose it in the report. Commit the index files with the initiative, never `pending.md`.
     - With 10 or more open `[hygiene]` backlog items, or an unrecovered regression, propose a cleanup initiative prioritised with `engineering:tech-debt` when installed.
 
-    Copy every `minor (deferred)` and `parked` line from SDD's `progress.md` that the final review left open into `docs/backlog.md` as `- [ ] B<n> ...` items (the SDD workspace is git-ignored), and list them in the report. Run `superpowers:verification-before-completion`, then `superpowers:finishing-a-development-branch`. The report lists what was done, rulings, escalations with their cause, what was reused and from where, new backlog items, suite time against the ratchet, lens yield summed per lens, the absolute paths of every artifact it mentions, the superdesign generations used when it ran, and points to `/model-manager:mm-report` for cost by model. Then propose next steps from `docs/STATUS.md`.
+    Copy every `minor (deferred)` and `parked` line from SDD's `progress.md` that the final review left open into `docs/backlog.md` as `- [ ] B<n> ...` items (the SDD workspace is git-ignored), and list them in the report. Run `superpowers:verification-before-completion`, then `superpowers:finishing-a-development-branch`. Then end the watch as `tech-lead:watch` says (End), unless a run you started, such as CI or a release, is still going. The report lists what was done, rulings, escalations with their cause, what was reused and from where, new backlog items, suite time against the ratchet, lens yield summed per lens, the absolute paths of every artifact it mentions, the superdesign generations used when it ran, and points to `/model-manager:mm-report` for cost by model. Then propose next steps from `docs/STATUS.md`.
 
 Before a turn ends with work stopped, append a `## <date> session` entry to `journal.md` (format in `layout.md`).
 
@@ -204,7 +204,7 @@ Questions for the user never stop work that does not depend on them.
 
 Your turns are the main cost of the top model.
 
-- One `ledger.py next` and one `ledger.py checkpoint` per wave; no per-task bookkeeping commands.
+- One `ledger.py next` and one `ledger.py checkpoint` per wave; no per-task bookkeeping commands; the watch's own `next` is the exception.
 - Dispatches of one wave go in one message.
 - Read spec, plan and journal fully; everything else by search or by Explore on haiku.
 - When `.claude/codemap/INDEX.md` exists, navigate through it before Glob or Grep: `symbols.md` for a named symbol, `INDEX.md` then 1-2 topic files for a concept (`codemap-usage` skill). This covers orientation, standards discovery, scouting this repository, spikes and planning (task `files` taken from topic files).

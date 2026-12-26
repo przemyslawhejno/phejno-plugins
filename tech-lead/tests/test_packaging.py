@@ -74,9 +74,9 @@ class PackagingTests(unittest.TestCase):
         names = set(re.findall(r"[\w-]+-prompt\.md", text)) | {"layout.md", "lenses.md"}
         for n in names:
             self.assertTrue((d / n).is_file(), n)
-        for n in set(re.findall(r"\.\./\.\./scripts/([\w-]+\.py)", text)):
+        watch = (PLUGIN / "skills" / "watch" / "SKILL.md").read_text(encoding="utf-8")
+        for n in set(re.findall(r"\.\./\.\./scripts/([\w-]+\.py)", text + watch)):
             self.assertTrue((PLUGIN / "scripts" / n).is_file(), n)
-        self.assertTrue((PLUGIN / "skills" / "watch" / "SKILL.md").is_file())
 
     def test_lenses_match_ledger_core(self):
         d = PLUGIN / "skills" / "tech-lead"

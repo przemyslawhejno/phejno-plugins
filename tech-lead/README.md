@@ -69,7 +69,7 @@ Questions for the user do not stop independent work. With "act on your recommend
 Every session started with tech-lead keeps watch over its own work. At the start of work, new or resumed, the lead loads `tech-lead:watch` and schedules a recurring check, every hour by default, without asking. Each check looks at the session's agents and background jobs, long runs, the ledger, the open-question queue and the machine (memory, disk, mains power), and the lead acts on what changed; when nothing did, it answers in one line.
 
 - Project checks: list them with their commands in an optional `docs/watch.md`; a line `Interval: <n> min` there changes the interval.
-- Say "stop the watch" to end it, or name another interval to change it.
+- Say "stop the watch" to end it, or name another interval to change it. It ends by itself when the initiative is finished.
 - It is not the status report: it never asks questions and does not report to you.
 - Without a scheduling tool the check runs at each wave checkpoint instead.
 
