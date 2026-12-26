@@ -73,6 +73,12 @@ Free-form list of extra checks with their commands, and optional `Interval: <n> 
 - `tech-lead/README.md` and the root `README.md`: a short section.
 - Tests in `tech-lead/tests/test_skill_docs.py` and `test_packaging.py`: the new skill's frontmatter and required items; the main skill's `Start of work` names the watch; `layout.md` names `docs/watch.md`.
 
+## Added after the review (2026-12-26)
+
+- The last section of the skill is `Stop, change or end`: when the initiative is finished (Finish has run) and nothing the session started is still running, the session ends the watch itself; the main skill's Finish step says so. Reason: without it a finished initiative kept waking the session every hour.
+- Scheduled prompts can expire: Setup is re-run at each wave checkpoint.
+- A stop or a new interval is noted in `journal.md` as valid for that session only.
+
 ## Left to the builder
 
 Wording of the skill, the exact recurring prompt text, the names of test methods.
