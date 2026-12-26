@@ -7,3 +7,6 @@
 - Suites after the fix: tech-lead 180 tests OK, status-report 3 tests OK (run by the lead).
 - Not verified: behaviour in a live session (setup, firing, compaction, end). The unit tests pin wording only.
 - Waiting for the owner: merge into master and push (the new version reaches every session that updates the plugin).
+- 2026-12-26 11:39: owner approved merge and push ("tak, scal i wypchnij"). Merged into master as 40b1e9f and pushed; suites on master green (180 + 3).
+
+Closed: 2026-12-26 — released as tech-lead 0.5.0. Follow-up outside this repository: `docs/watch.md` for the Atlas project, after its release 645.
