@@ -64,6 +64,15 @@ With the `superdesign` plugin installed, the lead can make the step 4 mockup on 
 
 Questions for the user do not stop independent work. With "act on your recommendation" the lead takes the recommended option and records it as a ruling; a key decision (substance of the work, costly to undo, the user's money, effects outside the repository) waits while other tasks go on. Open questions live in one queue. Every 3 hours of an autonomous session, after each wave or release, and on request, the lead sends a five-section status report (done, in progress with %, next, milestones with %, waiting on the user), using `status-report` when it is installed. It then asks the open decisions through the question tool (AskUserQuestion), recommended option first, after dispatching everything that does not depend on them, so work keeps running while the dialog waits. On request the lead settles them one by one: explanation, question, 2 to 4 proposed answers with the recommended one first, a discussion when none fits. A new decision marks the earlier ones as superseded.
 
+## Watch
+
+Every session started with tech-lead keeps watch over its own work. At the start of work, new or resumed, the lead loads `tech-lead:watch` and schedules a recurring check, every hour by default, without asking. Each check looks at the session's agents and background jobs, long runs, the ledger, the open-question queue and the machine (memory, disk, mains power), and the lead acts on what changed; when nothing did, it answers in one line.
+
+- Project checks: list them with their commands in an optional `docs/watch.md`; a line `Interval: <n> min` there changes the interval.
+- Say "stop the watch" to end it, or name another interval to change it. It ends by itself when the initiative is finished.
+- It is not the status report: it never asks questions and does not report to you.
+- Without a scheduling tool the check runs at each wave checkpoint instead.
+
 ## Ledger schema
 
 New ledgers carry `"schema": 2`, which enables the hygiene, lens and UI rules. Ledgers without `schema` keep the 0.1.0 validation unchanged.

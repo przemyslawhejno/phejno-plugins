@@ -29,6 +29,7 @@ Where documents live, their formats and how state is derived: `layout.md` in thi
 5. `/tech-lead:run --auto`, or the user saying beforehand that the work should go from plan to goal without stopping, means autopilot (step 9). Record it in `journal.md`.
 6. When the project has documents under `docs/superpowers/`, offer once to move them (see `layout.md`). Never move them silently.
 7. Add the `## Project docs` section from `layout.md` (create the file if needed) and commit it with the initiative, unless `CLAUDE.md` already routes specs and plans to `docs/initiatives/` anywhere in the file (any section, any wording naming `docs/initiatives/`); then leave the file unchanged. When `CLAUDE.md` has uncommitted changes, show the user the section and ask before touching the file.
+8. Load `tech-lead:watch` and set the watch up, at every start of work, new or resumed, and after compaction, without asking the user.
 
 ## Process
 
@@ -70,7 +71,7 @@ Where documents live, their formats and how state is derived: `layout.md` in thi
     - When `.claude/codemap/` exists, bring it up to date: `/codemap update` when pending, plain `/codemap` when the action was `rebuild` or the initiative moved or renamed modules. In autopilot run it, otherwise propose it in the report. Commit the index files with the initiative, never `pending.md`.
     - With 10 or more open `[hygiene]` backlog items, or an unrecovered regression, propose a cleanup initiative prioritised with `engineering:tech-debt` when installed.
 
-    Copy every `minor (deferred)` and `parked` line from SDD's `progress.md` that the final review left open into `docs/backlog.md` as `- [ ] B<n> ...` items (the SDD workspace is git-ignored), and list them in the report. Run `superpowers:verification-before-completion`, then `superpowers:finishing-a-development-branch`. The report lists what was done, rulings, escalations with their cause, what was reused and from where, new backlog items, suite time against the ratchet, lens yield summed per lens, the absolute paths of every artifact it mentions, the superdesign generations used when it ran, and points to `/model-manager:mm-report` for cost by model. Then propose next steps from `docs/STATUS.md`.
+    Copy every `minor (deferred)` and `parked` line from SDD's `progress.md` that the final review left open into `docs/backlog.md` as `- [ ] B<n> ...` items (the SDD workspace is git-ignored), and list them in the report. Run `superpowers:verification-before-completion`, then `superpowers:finishing-a-development-branch`. Then end the watch as `tech-lead:watch` says (End), unless a run you started, such as CI or a release, is still going. The report lists what was done, rulings, escalations with their cause, what was reused and from where, new backlog items, suite time against the ratchet, lens yield summed per lens, the absolute paths of every artifact it mentions, the superdesign generations used when it ran, and points to `/model-manager:mm-report` for cost by model. Then propose next steps from `docs/STATUS.md`.
 
 Before a turn ends with work stopped, append a `## <date> session` entry to `journal.md` (format in `layout.md`).
 
@@ -163,7 +164,7 @@ Questions for the user never stop work that does not depend on them.
 - **One queue.** Keep open questions, doubts and discrepancies in one list: the project's tracker when `CLAUDE.md` names one, otherwise `## Open questions` in `journal.md`. Each entry has the question, why it matters, what it blocks, the options and your recommendation. Never record a question, or your own reading of an answer, as a decision; mark your reading as yours until the user confirms it.
 - **One decision in force.** When an answer replaces an earlier decision, record it once as the decision in force and mark every earlier one as superseded in the same pass, wherever it is written (queue, journal, rule sources, documents, labels), so that two colliding decisions never stand side by side. When the data cannot follow at once, say which part still shows the old decision and track that as a task, not as an open question.
 - **Status report.** Report where the work stands:
-  - periodically: every 3 hours of an autonomous or long session, or the interval the user sets; schedule a recurring prompt once, with CronCreate or `/loop`, and say how to stop it;
+  - periodically: every 3 hours of an autonomous or long session, or the interval the user sets; schedule a recurring prompt once, with CronCreate or `/loop`, and say how to stop it. The watch (`tech-lead:watch`) is separate: it is for the session, not a report;
   - in short form after a wave checkpoint, a release or a closed stage;
   - in full whenever the user asks.
 
@@ -203,7 +204,7 @@ Questions for the user never stop work that does not depend on them.
 
 Your turns are the main cost of the top model.
 
-- One `ledger.py next` and one `ledger.py checkpoint` per wave; no per-task bookkeeping commands.
+- One `ledger.py next` and one `ledger.py checkpoint` per wave; no per-task bookkeeping commands; the watch's own `next` is the exception.
 - Dispatches of one wave go in one message.
 - Read spec, plan and journal fully; everything else by search or by Explore on haiku.
 - When `.claude/codemap/INDEX.md` exists, navigate through it before Glob or Grep: `symbols.md` for a named symbol, `INDEX.md` then 1-2 topic files for a concept (`codemap-usage` skill). This covers orientation, standards discovery, scouting this repository, spikes and planning (task `files` taken from topic files).
@@ -214,7 +215,7 @@ Your turns are the main cost of the top model.
 - Every artifact lives inside the project directory, in the hierarchy of `layout.md`, unless the user says otherwise. Never under `docs/superpowers/`.
 - Whenever you create or update an artifact, give the user its full absolute path, one per line, never shortened or relative. Gate messages, wave summaries, the finish report and the session-start proposal list the absolute paths of the artifacts they mention (spec, mockup, plan, ledger, journal, status, ADRs, research reports, logs).
 - Every subagent brief carries `Never invoke the superdesign skill or the superdesign CLI.` and asks for the absolute paths of the files it created or changed. When `.claude/codemap/` has an index, every brief carries one line with the absolute paths of `INDEX.md` and `symbols.md`, never index content, saying the index is read-only for subagents: navigate with it, never edit topic files, `symbols.md` or `pending.md`.
-- Plan review report: `research/plan-review.md` in the initiative folder. Inventory: `research/hygiene-candidates-<wave>.md`. Lens reports: `research/lens-<lens>-<wave>.md`; re-review reports: `research/lens-<lens>-<wave>-fix<n>.md`. Out-of-scope work: `docs/backlog.md`. Lane worktrees: `.worktrees/`. Spikes, logs and harness output: `.tech-lead/scratch/`.
+- Plan review report: `research/plan-review.md` in the initiative folder. Inventory: `research/hygiene-candidates-<wave>.md`. Lens reports: `research/lens-<lens>-<wave>.md`; re-review reports: `research/lens-<lens>-<wave>-fix<n>.md`. Out-of-scope work: `docs/backlog.md`. The project's extra watch checks: `docs/watch.md`. Lane worktrees: `.worktrees/`. Spikes, logs and harness output: `.tech-lead/scratch/`.
 - Briefs for subagents are in this directory: `scout-prompt.md`, `mockup-prompt.md`, `batch-review-prompt.md`, `plan-review-prompt.md`, `inventory-prompt.md`, `lens-review-prompt.md`. Fill their `{{NAME}}` placeholders with absolute paths. Briefs for experts that use `design:design-critique`, `design:accessibility-review`, `design:ux-copy` or `design:design-system` give them the mockup path and the harness output and forbid questions to the user.
 
 ## Suite timing

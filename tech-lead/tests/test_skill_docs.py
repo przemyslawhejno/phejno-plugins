@@ -6,6 +6,7 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "tech-lead"
 SKILL = SKILL_DIR / "SKILL.md"
 LAYOUT = SKILL_DIR / "layout.md"
+WATCH = SKILL_DIR.parent / "watch" / "SKILL.md"
 
 REQUIRED_IN_SKILL = [
     "model-manager:model-manager",
@@ -132,6 +133,26 @@ REQUIRED_SUPERDESIGN_IN_LAYOUT = [
     ".tech-lead/superdesign-consent",
 ]
 
+REQUIRED_IN_WATCH = [
+    "once per session",
+    "List the session's scheduled prompts",
+    "every hour",
+    "CronCreate",
+    "/loop",
+    "wave checkpoint",
+    "ledger.py next",
+    "docs/watch.md",
+    "when present",
+    "Interval:",
+    "Nothing changed: one line",
+    "journal.md",
+    "never asks the user a question",
+    "never produces the owner's status report",
+    "never starts work outside the approved plan",
+    "never treats its own firing as user input or approval",
+    "model-manager:model-manager",
+]
+
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -196,6 +217,18 @@ class SkillDocsTest(unittest.TestCase):
         self.assertIn("## Project docs\nWork is tracked in docs/initiatives/<date>-<topic>/ (spec, plan, ledger, journal);\n"
                       "status in docs/STATUS.md, open work in docs/backlog.md.\n"
                       "Save superpowers specs and plans into the initiative folder, not docs/superpowers/.", layout)
+
+    def test_watch_is_set_at_every_start(self):
+        start = read(SKILL).split("## Start of work")[1].split("## Process")[0]
+        step = [line for line in start.splitlines() if "tech-lead:watch" in line]
+        self.assertEqual(len(step), 1)
+        for s in ("new or resumed", "after compaction", "without asking"):
+            self.assertIn(s, step[0])
+        self.assertIn("docs/watch.md", read(LAYOUT))
+
+    def test_finish_ends_the_watch(self):
+        finish = read(SKILL).split("12. **Finish.**")[1].split("### Ledger format")[0]
+        self.assertIn("end the watch as `tech-lead:watch` says (End)", finish)
 
     def test_length(self):
         self.assertLess(len(read(SKILL).splitlines()), 300)
@@ -297,6 +330,23 @@ class SkillDocsTest(unittest.TestCase):
     def test_no_model_switch(self):
         for path in (SKILL, LAYOUT):
             self.assertNotIn("/model ", read(path), str(path))
+
+
+class WatchSkillTest(unittest.TestCase):
+    def test_frontmatter(self):
+        fm = frontmatter(read(WATCH))
+        self.assertEqual(set(fm), {"name", "description"})
+        self.assertEqual(fm["name"], "watch")
+        self.assertTrue(fm["description"].startswith("Use when"))
+
+    def test_mentions_required_items(self):
+        text = read(WATCH)
+        self.assertEqual([s for s in REQUIRED_IN_WATCH if s not in text], [])
+
+    def test_sections_and_length(self):
+        text = read(WATCH)
+        self.assertEqual(headings(text), ["Setup", "Check", "React", "Answer", "Limits", "Stop, change or end"])
+        self.assertLess(len(text.splitlines()), 80)
 
 
 if __name__ == "__main__":
