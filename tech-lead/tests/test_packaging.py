@@ -37,7 +37,7 @@ class PackagingTests(unittest.TestCase):
         d = load(PLUGIN / ".claude-plugin" / "plugin.json")
         self.assertEqual(d["name"], "tech-lead")
         self.assertEqual(d["description"], DESC)
-        self.assertEqual(d["version"], "0.5.0")
+        self.assertEqual(d["version"], "0.6.0")
         self.assertEqual(d["author"]["name"], "Przemyslaw Hejno")
 
     def test_marketplace_entry_matches_plugin(self):

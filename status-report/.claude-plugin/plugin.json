@@ -1,7 +1,7 @@
 {
   "name": "status-report",
-  "description": "Periodic and per-release owner status report in five sections (released, in progress with %, next, milestones with %, questions waiting on the owner), built from git tags and GitHub issue checklists; open decisions asked as click-to-answer questions with a recommendation",
-  "version": "0.2.0",
+  "description": "Owner reports for long sessions: progress on request, on a schedule and per release (overall % to release, expected finish, tasks in progress with stage and time left, what delays them), and open questions asked one by one as choices with a recommendation and a sketch or frame where it helps",
+  "version": "0.3.0",
   "author": {
     "name": "Przemyslaw Hejno"
   }

@@ -1,61 +1,75 @@
 ---
 name: status-report
-description: Use when the owner should hear where the work stands — on a schedule (every few hours of an autonomous session), right after a release or a closed stage, or when asked "status", "podsumowanie", "what's going on". Builds a five-section report from facts: released since last time, in progress with %, next, milestones with %, and the questions waiting on the owner. Then asks the open decisions with AskUserQuestion, recommended option first.
+description: Use when the owner asks where the work stands ("jaki progress", "progress?", "status", "podsumowanie", "ile zostało", "kiedy koniec", "what's going on"), on a schedule in a long autonomous session, or right after a release or a closed stage. Gives one overall % to release, an expected finish, the tasks in progress with stage, % and time left, what is done, what is next and what delays it.
 ---
 
 # Status report
 
-The owner reads this instead of the scrollback. Every number comes from a source you just checked, never from memory.
+The owner reads this instead of the scrollback. The first line must answer: how far, is it released, when does it end. Every number comes from a source you just checked, never from memory.
 
 ## When
 
-- **Periodic.** In a long autonomous session, report every `interval_hours` from the config (default 3). Set it up once per session, when the owner asks for periodic reports or the session turns autonomous: schedule a recurring prompt "status report" (CronCreate or `/loop` with the interval). Say once that it is set and how to stop it.
-- **On a stage.** Right after a release, a merged stage or a closed milestone, send the short form: section 1 for that release, plus section 5 if something now waits on the owner.
-- **On request.** The full report.
+- **On request.** Always the full report, however short the question ("jaki progress?") and however recent the previous one.
+- **Periodic.** In a long autonomous session, every `interval_hours` from the config (default 3). Schedule a recurring prompt "status report" once (CronCreate or `/loop`) when the owner asks for periodic reports or the session turns autonomous. Say once that it is set and how to stop it.
+- **On a stage.** After a release, a merged stage or a closed milestone: the first line and what was done.
+
+## Scope
+
+Report the work of this session. When the owner asks about all projects, or the session runs several, use the several-projects form. Name other sessions' work only where it delays yours, or say that you have no current data on it.
 
 ## Gather facts
 
-1. Run `python3 <skill dir>/scripts/facts.py --root <project root>`. It returns JSON with:
-   - `releases`: tags since the last report;
-   - `milestones`: checklist done/total and %, with the paused flag;
-   - `in_progress` and `waiting_on_owner`: issues by label.
+1. `python3 <skill dir>/scripts/facts.py --root <project root>`: releases since the last report, milestone checklists, issues in progress and waiting on the owner. The config is `.claude/status-report.json`; its fields are in this plugin's `README.md`.
+2. Tasks really done: compare the ledger or plan with the branch (merged commits) and the issue checklist. A ledger lags when work runs outside its checkpoints. Use what is merged, and say in one line when the sources disagree.
+3. Running agents, CI runs and background jobs, with their current state.
+4. Open questions for the owner. Drop those already answered in the conversation or the issue.
+5. `python3 <skill dir>/scripts/progress.py --done <n> --total <n> --closing-done <n> --start <ISO time work began>` (add `--ledger <path>` to compare with the ledger): overall % and the expected finish.
 
-   The project config is `.claude/status-report.json`; its fields are in the `README.md` of this plugin.
-2. Add what the script cannot see:
-   - running agents, CI runs and background jobs, with their current state;
-   - questions you are holding for the owner;
-   - items marked `[do potwierdzenia]` / to be confirmed.
-3. After sending a full report, run `facts.py --mark` so the next report starts from now.
+After a full report, run `facts.py --mark` so the next one starts from now.
+
+## Percent
+
+- **Overall % counts to the release.** Units are the tasks plus the closing steps still needed: full tests, final review, merge, release (4 by default; `--closing-total` when the project has others). 100% means released, never "code ready".
+- A task's own % is an estimate, marked `~`, from its stage: code, review, fixes, tests, merged.
+- Without a task list, use the issue checklist. With neither, give `~` and say what it rests on.
+
+## Time
+
+- Always give an expected finish: clock time within a day, otherwise days. `progress.py` returns a range, because past work took 1 to 2.5 times what its pace suggested. Give the range, not its lower end.
+- Prefer a measured time (the last run of the same suite, frames per minute) to the pace when you have one.
+- Tasks and release may end at different times. Give both.
+- No basis: write that the time is unknown and what it depends on. Never invent one.
+- When an earlier estimate turned out wrong, say so and give the new one.
 
 ## Format
 
-Use the owner's language (the config's `language`, else the conversation's). The title is a heading with the date and time. Use tables, and keep each cell short.
+The owner's language (the config's `language`, else the conversation's). Plain console Markdown: bold labels, short tables, numbered lists. No emoji or status icons; write the state in words. One project:
 
-1. **✅ Released since <time>.** Columns: release (version, time), what in owner terms, issues with checklist progress (`#504 4/4`).
-2. **🔄 In progress.** Columns: what, state (the concrete current step, e.g. "train 2/3 parts green"), %. The % is the checklist share or your stated estimate; label an estimate `~`.
-3. **⏭️ Next.** A numbered list of at most 5 items, in the order you will do them. Name the blocker if there is one.
-4. **Milestones.** Columns: label, name, `done/total, **pct%**`. Use ✅ at 100% and ⏸️ when paused.
-5. **⚠️ Waiting on you.** Columns: topic, when it is needed (now / when convenient / after X).
-   - Each row is one decision, phrased so the owner can answer it.
-   - Put the recommended answer in the row when you have one.
-   - Never list a question the owner has already answered: check the conversation and the issue comments.
+```
+**<Name> (#<issue>): <pct>% do wydania, jeszcze niewydane.**
+Zadania: <done> z <total>, koniec ok. <from>–<to>. Wydanie: <time, or unknown and why>.
+Podgląd: <url, when there is one>
+
+| W toku | Etap | % | Do końca |
+|---|---|---|---|
+| <task in owner terms> | <concrete step, e.g. "poprawki, runda 3 z 5"> | ~70 | 1–3 h |
+
+**Zrobione od ostatniego raportu:** <short list, with releases>
+**Do wydania zostało:** 1. …, 2. …
+**Co opóźnia:** <the real cause, or leave the line out>
+**Pytania do Ciebie:** <count and whether any blocks>. Napisz „pytania”.
+```
+
+Several projects: one opening line for the whole, then one table with a row per project (project, stage, %, expected finish, what is left), most advanced first. Paused projects go in one line below. Then the same closing lines.
+
+- When everything is finished, the first line says 100%, released in which version, and whether the session can be closed.
+- When nothing moved, still give the full report and say what it is waiting for.
+- Keep it under one screen. Detail lives in the issues.
+- Codes (rooms, elements) come with a human name.
+- A red run is written as red and a skipped step as skipped.
 
 End with one line saying whether you keep working on your own.
 
-## Ask the open questions
+## Questions
 
-After the report, ask the section 5 decisions that are needed now or when convenient with the AskUserQuestion tool. The table is only the record; the owner answers by clicking.
-
-- Ask at most 4 questions per call. Ask the ones that block work first; the rest wait for the next report.
-- Make each question stand on its own. Name the item with its code and human name, say what you found, and end with a question mark. The owner may see only the dialog.
-- Give 2–4 options. Put the recommended answer first and add " (Recommended)" to its label. Each description says what happens if the owner picks it.
-- Skip rows that need the owner to see something first ("after the demo"). Show the thing, then ask.
-- Read the answers exactly. An "Other" answer may change the question or say "I need to see it". Then act on that answer; do not take your recommendation instead.
-- Record each answer where the project keeps decisions, such as an issue comment or decision log, with the date. Never record an unanswered question as a decision.
-
-## Rules
-
-- Facts only. Write a red run as red and a skipped step as skipped. A guess carries `~` or [do potwierdzenia].
-- Name things the way the project does (codes, issue numbers). Room or element codes come with a human name.
-- Do not repeat what the previous report said unless it changed. "No change" is a valid cell.
-- Keep the report under one screen. Detail lives in the issues; link them.
+The report gives only their number. Open them at once with `status-report:questions` only when one blocks the work; otherwise wait until the owner asks.
