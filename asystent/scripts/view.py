@@ -1,0 +1,297 @@
+"""The progress table, the digest that restores the assistant's memory and the machine's state."""
+from __future__ import annotations
+
+import os
+import unicodedata
+from pathlib import Path
+
+import herdr_api
+import store
+
+LOADAVG = Path("/proc/loadavg")
+MEMINFO = Path("/proc/meminfo")
+POWER_SUPPLY = Path("/sys/class/power_supply")
+MAX_WORKING = 5
+STALE_S = 60 * 60
+DIGEST_LIMIT = 6000
+TABLE_LIMIT = 3000
+EVENT_WIDTH = 200
+NO_DATA = "brak danych"
+HEADERS = ("Zlecenie", "Sesja", "Etap", "Czeka na", "Ostatni raport")
+WIDTHS = (32, 24, 28, 32, 24)
+STATE_NAMES = {"draft": "do zatwierdzenia", "approved": "zatwierdzone", "working": "w toku",
+               "waiting": "czeka", "done": "gotowe", "failed": "nieudane"}
+STATUS_NAMES = {"idle": "bezczynna", "working": "pracuje", "blocked": "zablokowana",
+                "done": "skończyła", "unknown": "nieznany"}
+
+
+def _width(char: str) -> int:
+    if unicodedata.category(char) in ("Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def _printable(text: str, keep: str = "") -> str:
+    return "".join(
+        c if c in keep or not (unicodedata.category(c)[0] == "C"
+                               or unicodedata.category(c) in ("Zl", "Zp"))
+        else " " for c in text)
+
+
+def _line(text: str, width: int) -> str:
+    text = " ".join(_printable(text).split())
+    if sum(map(_width, text)) <= width:
+        return text
+    used, kept = 0, ""
+    for char in text:
+        used += _width(char)
+        if used > width - 1:
+            break
+        kept += char
+    return kept + "…"
+
+
+def _open(reg: dict) -> dict:
+    return {aid: a for aid, a in reg["assignments"].items() if a["state"] != "closed"}
+
+
+def _questions(assignment: dict) -> list[dict]:
+    return [q for q in assignment["questions"] if q["answered_at"] is None]
+
+
+def _others(reg: dict, agents: list[dict]) -> list[dict]:
+    """The live agents other than the assistant's own session."""
+    own = herdr_api.resolve(reg["assistant"] or {}, agents)
+    return [a for a in agents if a is not own]
+
+
+def _age(report: dict | None, now: float) -> str:
+    if not report:
+        return "-"
+    seconds = max(0, now - report["time"])
+    hours, minutes = divmod(int(seconds // 60), 60)
+    text = f"{hours} h {minutes} min" if hours else f"{minutes} min"
+    return f"{text} (stary)" if seconds > STALE_S else text
+
+
+def _waits_for(assignment: dict, live: dict | None) -> str:
+    questions = _questions(assignment)
+    asked = f"Ciebie ({len(questions)})" if questions else ""
+    # the session is stuck at it, whatever else it waits for
+    if live and live["agent_status"] == "blocked":
+        return f"okno w sesji, {asked}" if asked else "okno w sesji"
+    if asked:
+        return asked
+    report = assignment["last_report"]
+    if assignment["waits_for"]:
+        return assignment["waits_for"]
+    return report["text"] if report and report["kind"] == "blocked" else "-"
+
+
+def _rows(reg: dict, agents: list[dict], now: float) -> list[tuple[int, tuple[str, ...]]]:
+    """Each row with its rank: a short table drops the lowest first."""
+    others = _others(reg, agents)
+    adopted, rows = [], []
+    for aid, assignment in _open(reg).items():
+        live = herdr_api.resolve(assignment, others)
+        adopted.append(live)
+        if live:
+            session = assignment["agent"] or _name(live)
+        elif assignment["session_id"] or assignment["pane_id"]:
+            session = "sesja zamknięta"
+        else:
+            session = "-"
+        state = assignment["state"]
+        finished = state in ("done", "failed")
+        stage = "" if finished else assignment["stage"]
+        dialog = bool(live) and live["agent_status"] == "blocked"
+        owner = dialog or state == "draft" or bool(_questions(assignment))
+        rows.append((2 if owner else 0 if finished else 1,
+                     (f"{aid} {assignment['title']}", session, stage or STATE_NAMES[state],
+                      _waits_for(assignment, live), _age(assignment["last_report"], now))))
+    for found in others:
+        if found not in adopted:
+            status = found["agent_status"]
+            dialog = status == "blocked"
+            rows.append((2 if dialog else 0,
+                         ("nieprzejęta", _name(found), STATUS_NAMES.get(status, status),
+                          "okno w sesji" if dialog else "-", "-")))
+    return rows
+
+
+def _name(found: dict) -> str:
+    return found.get("name") or found.get("terminal_title_stripped") or found["pane_id"]
+
+
+def _render(found: list[tuple[str, ...]]) -> str:
+    rows = [HEADERS] + [tuple(map(_line, row, WIDTHS)) for row in found]
+    widths = [max(sum(map(_width, cell)) for cell in column) for column in zip(*rows)]
+    return "\n".join(
+        "  ".join(cell + " " * (width - sum(map(_width, cell)))
+                  for cell, width in zip(row, widths)).rstrip()
+        for row in rows)
+
+
+def table(reg: dict, agents: list[dict], now: float) -> str:
+    return _render([row for _, row in _rows(reg, agents, now)])
+
+
+def _verbatim(text: str) -> str:
+    """Keeps the words and their line breaks; indented, so they cannot pass for a heading."""
+    return "\n    ".join(_printable(text, keep="\n\t").split("\n"))
+
+
+def _short_table(reg: dict, agents: list[dict], now: float) -> str:
+    rows = _rows(reg, agents, now)
+    drop_order = sorted(range(len(rows)), key=lambda i: (rows[i][0], -i))
+    dropped: set[int] = set()
+    while True:
+        text = _render([row for i, (_, row) in enumerate(rows) if i not in dropped])
+        if len(text) <= TABLE_LIMIT:
+            break
+        dropped.add(drop_order[len(dropped)])
+    if dropped:
+        text += f"\n{len(dropped)} table rows left out: run `asystent table`"
+    return text
+
+
+def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
+    """The digest's lists, each oldest first, of (assignment, line, needs action)."""
+    questions, approvals, notes = [], [], []
+    for aid, assignment in _open(reg).items():
+        questions += [(q["seq"], (aid, f"{aid} question {q['seq']}: {_verbatim(q['text'])}", True))
+                      for q in _questions(assignment)]
+        approvals += [(a["date"], (aid, f'{aid} {a["date"]}: "{_verbatim(a["words"])}" '
+                                        f'(covers: {_verbatim(a["covers"])})', True))
+                      for a in assignment["approvals"]]
+        notes += [(n["time"], (aid, f"{aid} {n['kind']}: {_verbatim(n['text'])}", False))
+                  for n in assignment["notes"]]
+    events = []
+    for event in store.unacked():
+        source = event["aid"] or f"pane {event['pane']}"
+        file = f" (file: {_line(event['file'], EVENT_WIDTH)})" if event["file"] else ""
+        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}: "
+                                     f"{_line(event['text'], EVENT_WIDTH)}{file}",
+                       event["kind"] in store.WAKE_KINDS))
+    by_age = {name: [item for _, item in sorted(found, key=lambda pair: pair[0])]
+              for name, found in (("questions", questions), ("approvals", approvals),
+                                  ("notes", notes))}
+    return {**by_age, "events": events}
+
+
+# in the order shown: (key, heading, what to say about the ones left out)
+SECTIONS = (
+    ("questions", "Open questions", "open questions left out: run `asystent show <aid>` for {aids}"),
+    ("approvals", "Approvals, in the owner's words",
+     "approvals left out: run `asystent show <aid>` for {aids}"),
+    ("notes", "Decisions and agreed order",
+     "oldest notes left out; all are in register.json in the state directory"),
+    ("events", "Unacknowledged events",
+     "unacknowledged events left out; all are in events.jsonl in the state directory"),
+)
+# who claims room first: (key, needs action, stop at the first that does not fit)
+CLAIMS = (
+    ("questions", True, False),
+    ("approvals", True, False),
+    ("events", True, True),
+    ("notes", False, True),
+    ("events", False, True),
+)
+
+
+def digest(reg: dict, agents: list[dict], now: float) -> str:
+    items = _items(reg)
+    head = ("Load the `asystent:asystent` skill before acting.\n"
+            f"State directory: {store.state_dir()}\n\n"
+            f"Progress:\n{_short_table(reg, agents, now)}")
+    chosen = {key: set() for key, _, _ in SECTIONS}
+
+    def render() -> str:
+        parts = [head]
+        for key, heading, omitted in SECTIONS:
+            lines, aids = [], {}
+            for i, (aid, text, _) in enumerate(items[key]):
+                if i in chosen[key]:
+                    lines.append(text)
+                else:
+                    aids[aid] = None
+            left = len(items[key]) - len(lines)
+            if left:
+                lines.append(f"{left} {omitted.format(aids=', '.join(map(str, aids)))}")
+            if lines:
+                parts.append("\n".join([f"{heading}:", *lines]))
+        return "\n\n".join(parts)
+
+    for key, action, strict in CLAIMS:
+        for i in reversed(range(len(items[key]))):
+            if items[key][i][2] is not action:
+                continue
+            chosen[key].add(i)
+            if len(render()) >= DIGEST_LIMIT:
+                chosen[key].remove(i)
+                # an older report or note never outlives a newer one
+                if strict:
+                    break
+    return render()
+
+
+def _load_line() -> str:
+    try:
+        load = LOADAVG.read_text(encoding="ascii").split()[0]
+    except (OSError, IndexError):
+        return NO_DATA
+    return f"{load} przy {os.cpu_count()} rdzeniach"
+
+
+def _free_memory() -> str:
+    try:
+        for line in MEMINFO.read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return f"{int(line.split()[1]) / 1024 ** 2:.1f} GB"
+    except (OSError, ValueError, IndexError):
+        pass
+    return NO_DATA
+
+
+def _attribute(supply: Path, name: str) -> str:
+    try:
+        return (supply / name).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _power() -> str:
+    supplies = list(POWER_SUPPLY.glob("*"))
+    mains = [_attribute(s, "online") for s in supplies if _attribute(s, "type") == "Mains"]
+    # a mouse or a headset reports its own battery with scope Device
+    batteries = [s for s in supplies if _attribute(s, "type") == "Battery"
+                 and _attribute(s, "scope") != "Device"]
+    if "1" in mains:
+        return "sieć"
+    if batteries and (mains or _attribute(batteries[0], "status") == "Discharging"):
+        charge = _attribute(batteries[0], "capacity")
+        return f"bateria ({charge}%)" if charge else "bateria"
+    return "sieć" if batteries else NO_DATA
+
+
+def working(agents: list[dict]) -> int:
+    """How many sessions other than the assistant's are at work, against MAX_WORKING."""
+    reg = store.load()
+    others = _others(reg, agents)
+    # a session can report that it works while herdr already shows it idle
+    reported = [herdr_api.resolve(a, others) for a in _open(reg).values()
+                if a["state"] == "working"]
+    return sum(1 for a in others if a["agent_status"] == "working" or a in reported)
+
+
+def _working_line() -> str:
+    try:
+        return f"{working(herdr_api.agents())} z {MAX_WORKING}"
+    except herdr_api.HerdrError:
+        return NO_DATA
+
+
+def machine() -> str:
+    return "\n".join([
+        f"Obciążenie: {_load_line()}", f"Wolna pamięć: {_free_memory()}",
+        f"Zasilanie: {_power()}", f"Pracujące sesje: {_working_line()}"])
