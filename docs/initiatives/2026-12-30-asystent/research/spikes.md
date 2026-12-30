@@ -41,3 +41,8 @@ Not checked: a wake arriving in the middle of a turn; `StopFailure`; edit and pl
 | `report-metadata` | The pane id must come before the options; `--help` shows it last |
 | `pane.focused` | Arrives on a focus change, so held messages can be retried on it |
 | Prompt text starting with `-` | Accepted as the positional argument; a preceding `--` is rejected |
+
+## 2026-12-31 status numbering (herdr 0.9.5, throwaway session, one run)
+- `state_change_seq` went 1 (idle after start), 3 (`done` after one turn). `done` to `idle` by focusing the tab kept it at 3.
+- After `server stop` and a new start the same Claude session id came back in the same pane, and `state_change_seq` started again at 0, then 1 (`unknown`), then 2 (`idle`). A key made of session id and `state_change_seq` can therefore repeat after a restart.
+- One second after the restart the session was already listed. Shorter gaps were not measured.
