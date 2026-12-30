@@ -152,8 +152,11 @@ class FakeHerdr:
         with self._joined:
             if not self._joined.wait_for(lambda: self._clients, timeout=5):
                 raise AssertionError("nobody subscribed")
-            for client in self._clients:
-                client.sendall(line + b"\n")
+            for client in list(self._clients):
+                try:
+                    client.sendall(line + b"\n")
+                except OSError:
+                    self._clients.remove(client)
 
     def close_events(self):
         with self._joined:
