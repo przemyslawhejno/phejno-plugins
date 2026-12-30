@@ -35,6 +35,11 @@ class CallTest(FakeCase):
             herdr_api.agents()
         self.assertEqual(raised.exception.code, "server_unavailable")
 
+    def test_agent_list_without_a_reply(self):
+        self.herdr.respond("agent", "list", text="")
+        with self.assertRaises(HerdrError):
+            herdr_api.agents()
+
     def test_output_that_is_not_json(self):
         self.herdr.respond("agent", "list", text="update available\nrun herdr update\n")
         with self.assertRaises(HerdrError) as raised:
