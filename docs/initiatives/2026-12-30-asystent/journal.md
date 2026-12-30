@@ -26,3 +26,8 @@ Owner: "zatwierdzam specyfikację, przygotuj plan". Covers the four proposals na
 Spikes done in a throwaway herdr session, since deleted: research/spikes.md. Findings that shaped the plan: `agent prompt` submits onto a draft (guard needed); a fresh session may keep the text unsent (retry Enter only); a `Stop` hook with `asyncRewake` wakes the session, also after compaction.
 Ruling: waking by `asyncRewake` instead of the Monitor tool — re-arms itself at each turn end, observed to survive `/compact`.
 Plan and ledger written, `ledger.py check` passes. Independent plan review dispatched on opus medium (types into live sessions).
+
+## 2026-12-30 plan review, round 1
+Findings: 2 Critical, 14 Important, 7 Minor. All Critical and Important applied; Minor applied except M1's extra guard beyond holding a focused pane (the remaining milliseconds are stated in the README). Differences from the proposed fixes: no `Interrupt` or `StopFailure` hook, because a waiter armed on `UserPromptSubmit` was observed to survive Esc.
+Report: /home/przemyslaw-hejno/Developement/phejno-plugins/docs/initiatives/2026-12-30-asystent/research/plan-review.md
+Requirement added by the owner: R28, clicking a GNOME notification opens the session ("gdy pojawia sie powiadomienie z herdr w gnome to klikniecie nie przekierowuje do sesji"). New Task 13.

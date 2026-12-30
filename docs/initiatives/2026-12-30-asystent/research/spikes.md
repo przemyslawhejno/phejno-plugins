@@ -18,3 +18,16 @@ Run in a separate herdr session `asystent-test` (herdr 0.9.5, Claude Code 2.1.35
 
 Not checked: the look of permission prompts, multi-select dialogs, sidebar rows, the plugin popup.
 Caution: a herdr server started from a Claude session passes `CLAUDE_CODE_*` to its panes. Test servers start with `env -i`.
+
+## Second round, after the plan review
+
+| Question | Result |
+|---|---|
+| `asyncRewake` on `SessionStart` | Wakes a session that has had no turn yet |
+| `asyncRewake` on `UserPromptSubmit` | Armed at the message, survived Esc and woke the session afterwards. The wake itself also triggers `UserPromptSubmit`, so the waiter re-arms at once |
+| `Stop` after Esc | The hook did not run |
+| Hook parent process | `sh`, not `claude`: walk up the process tree |
+| Bash permission prompt | Pane `blocked`; no `Ask ·`; footer `tab to amend · ... · esc to cancel`. Captured in `fixtures/permission-bash.ansi` |
+| herdr notifications on Linux | Source of v0.9.5, `src/platform/linux.rs`: `notify-send --app-name Herdr -- <title> <body>`, no action; the target is dropped. GNOME reports the `actions` capability; notify-send 0.8.8 has `--action` and `--activation-token-fd`. The click itself was not tried |
+
+Not checked: a wake arriving in the middle of a turn; `StopFailure`; edit and plan-approval prompts.

@@ -4,6 +4,7 @@
   "mode": "gated",
   "ui": false,
   "checks": [
+    "python3 -m unittest discover asystent/tests",
     "python3 -m unittest discover tech-lead/tests",
     "python3 -m unittest discover status-report/tests"
   ],
@@ -74,7 +75,7 @@
     },
     {
       "id": "R15",
-      "text": "When the watcher dies the owner is not left without notice: the turn-end hook reminds the assistant to restart it."
+      "text": "When the watcher dies the owner is not left without notice: a new watcher is started at every session start, message and turn end, and a wor"
     },
     {
       "id": "R16",
@@ -130,7 +131,11 @@
     },
     {
       "id": "R24",
-      "text": "A herdr notification is sent only when something needs the owner."
+      "text": "The assistant notifies the owner only when something needs the owner."
+    },
+    {
+      "id": "R28",
+      "text": "Clicking a notification about a session brings the terminal forward and opens that session (owner, 2026-12-30: \"gdy pojawia sie powiadomieni"
     },
     {
       "id": "R25",
@@ -248,7 +253,8 @@
       "covers": [
         "R6",
         "R7",
-        "R9"
+        "R9",
+        "R19e"
       ],
       "acceptance": [
         "Nothing is typed over a draft, dialog or unknown screen",
@@ -326,11 +332,13 @@
         "python3 -m unittest discover asystent/tests -p 'test_waiter.py'"
       ],
       "model": "sonnet",
-      "effort": "medium",
-      "reason": "Concurrency, socket and time rules across modules",
+      "effort": "high",
+      "reason": "Hardest races and time rules, triggers typing: one level up, errors lens for lost or looping wakes",
       "kind": "code",
       "risk": [],
-      "experts": [],
+      "experts": [
+        "errors"
+      ],
       "replaces": []
     },
     {
@@ -351,7 +359,8 @@
         "R5",
         "R8",
         "R8a",
-        "R16"
+        "R16",
+        "R25"
       ],
       "acceptance": [
         "Permission and trust prompts are always refused",
@@ -378,7 +387,8 @@
       "depends_on": [
         5,
         6,
-        7
+        7,
+        13
       ],
       "files": [
         "asystent/scripts/asystent.py",
@@ -386,12 +396,16 @@
         "asystent/.claude-plugin/plugin.json",
         "asystent/tests/test_cli.py",
         "asystent/tests/test_packaging.py",
-        ".claude-plugin/marketplace.json"
+        ".claude-plugin/marketplace.json",
+        "docs/standards.md"
       ],
       "covers": [
         "R10",
         "R12",
         "R15",
+        "R17",
+        "R18",
+        "R25",
         "R26",
         "R27"
       ],
@@ -403,11 +417,15 @@
         "python3 -m unittest discover asystent/tests"
       ],
       "model": "sonnet",
-      "effort": "medium",
-      "reason": "Integrates every module",
+      "effort": "high",
+      "reason": "Decides who may approve, answer and type: security risk, one level up",
       "kind": "code",
-      "risk": [],
-      "experts": [],
+      "risk": [
+        "security"
+      ],
+      "experts": [
+        "security"
+      ],
       "replaces": []
     },
     {
@@ -524,6 +542,35 @@
       "replaces": []
     },
     {
+      "id": 13,
+      "title": "Clickable notifications",
+      "depends_on": [
+        3
+      ],
+      "files": [
+        "asystent/scripts/notifier.py",
+        "asystent/tests/test_notifier.py"
+      ],
+      "covers": [
+        "R24",
+        "R28"
+      ],
+      "acceptance": [
+        "A click focuses the right session and raises the terminal",
+        "Text from sessions is never read as markup or options"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_notifier.py'"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Processes, desktop bus and activation token",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
       "id": 12,
       "title": "Hygiene pass",
       "depends_on": [
@@ -537,7 +584,8 @@
         8,
         9,
         10,
-        11
+        11,
+        13
       ],
       "files": [
         "asystent/"

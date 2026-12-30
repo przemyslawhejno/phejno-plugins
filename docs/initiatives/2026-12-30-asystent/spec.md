@@ -88,7 +88,7 @@ State lives in `~/.local/state/asystent/`, outside any project: register, events
 **Watching**
 - R13. A watcher outside the model follows herdr events and the events file, and wakes the assistant only for: a question, blocked, done or failed report; a pane that became `blocked`; a pane that closed or whose agent exited; a session quiet for 10 minutes without a report explaining it; a message that cannot be delivered.
 - R14. Events are kept until acknowledged, so an interrupted turn loses none. After reconnecting, the watcher compares the current state instead of trusting missed events.
-- R15. When the watcher dies the owner is not left without notice: the turn-end hook reminds the assistant to restart it.
+- R15. When the watcher dies the owner is not left without notice: a new watcher is started at every session start, message and turn end, and a worker's report notifies the owner when none is alive.
 
 **Coordinating**
 - R16. Before heavy work is started or released, the assistant checks machine load, power and the project's own rules (`docs/watch.md` and the board it names), and orders sessions when they compete. At most 5 sessions work at once unless the owner says otherwise. **[lead's call]**
@@ -108,7 +108,8 @@ State lives in `~/.local/state/asystent/`, outside any project: register, events
 **Talking to the owner**
 - R22. Questions come one at a time, most blocking first, each understandable on its own, with a recommendation.
 - R23. "Jaki progress?" gives one table for all sessions: goal, stage, what it waits for, open questions. It is built from the register, reports and current herdr state; a stale report is shown as stale, with its age.
-- R24. A herdr notification is sent only when something needs the owner.
+- R24. The assistant notifies the owner only when something needs the owner.
+- R28. Clicking a notification about a session brings the terminal forward and opens that session (owner, 2026-12-30: "gdy pojawia sie powiadomienie z herdr w gnome to klikniecie nie przekierowuje do sesji"). herdr 0.9.5 on Linux calls `notify-send` with no action and drops the target, so the plugin sends these notifications itself, for every Claude session. herdr's own system notifications are then switched off in the owner's config, on the owner's yes, to avoid doubles.
 - R25. Each pane shows its assignment and stage in herdr's sidebar.
 
 **Keeping state**
