@@ -20,13 +20,9 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 CHILD = Path(__file__).resolve().parent / "notify_child.py"
 
 
-def _session(agent: dict) -> str | None:
-    return (agent.get("agent_session") or {}).get("value")
-
-
 def find(agents: list[dict], key: str) -> dict | None:
     """`key` is a session id, or a pane id for a session that had none yet."""
-    return (next((a for a in agents if _session(a) == key), None)
+    return (next((a for a in agents if herdr_api.session_id(a) == key), None)
             or next((a for a in agents if a["pane_id"] == key), None))
 
 
@@ -54,7 +50,8 @@ class _Watch:
     def compare(self, agents: list[dict]) -> None:
         panes = {}
         for agent in agents:
-            pane, session, status = agent["pane_id"], _session(agent), agent.get("agent_status")
+            pane, status = agent["pane_id"], agent.get("agent_status")
+            session = herdr_api.session_id(agent)
             key = session or pane
             was = status if self.panes is None else self.sessions.get(session, self.panes.get(pane))
             if status != was:
@@ -79,7 +76,7 @@ class _Watch:
                 title = found.get("name") or found.get("terminal_title_stripped") \
                     or found.get("terminal_title") or "Claude"
                 try:
-                    show(title, BODIES[status], _session(found) or found["pane_id"])
+                    show(title, BODIES[status], herdr_api.session_id(found) or found["pane_id"])
                 except OSError:
                     pass  # no process for this one; the next may get one
 

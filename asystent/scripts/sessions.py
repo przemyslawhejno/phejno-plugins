@@ -101,7 +101,7 @@ def open_session(aid: str, name: str, workspace_label: str, force: bool = False)
                             "the brief is typed after that.", pane=pane_id)
         else:
             status = started["agent_status"]
-            session_id = _session_id(started)
+            session_id = herdr_api.session_id(started)
             # without one the delivery reads it; never overwrite what it may have saved
             _update(aid, left_tab=None, **({"session_id": session_id} if session_id else {}))
     _label(pane_id, aid, assignment["title"], "start")
@@ -140,7 +140,7 @@ def rebind(aid: str, target: str) -> None:
         if current and current is not found:
             raise Refused(f"{aid} still has a session in {current['pane_id']}; "
                           f"{target} does not continue it")
-        if not (old and _session_id(found) == old or found["pane_id"] == pane_id
+        if not (old and herdr_api.session_id(found) == old or found["pane_id"] == pane_id
                 or name and found.get("name") == name):
             raise Refused(f"{target} does not continue {aid}: the session id, the pane "
                           f"({pane_id}) and the name ({name}) all differ")
@@ -149,7 +149,7 @@ def rebind(aid: str, target: str) -> None:
             raise Refused(f"{target} works in {cwd or 'a folder herdr does not show'}, "
                           f"not in the project of {aid} ({assignment['project']})")
         # a delivery to the old session would otherwise write its id back
-        with deliver.typing_lock(old or _session_id(found)):
+        with deliver.typing_lock(old or herdr_api.session_id(found)):
             _tie(aid, found)
 
 
@@ -165,7 +165,7 @@ def show_dialog(target: str) -> dict:
 def answer_dialog(target: str, fingerprint: str, key: str) -> None:
     """Presses the owner's chosen option, if the dialog shown to them is still the one open."""
     open_tab = f"open that tab ({target}) and let the owner answer there"
-    session_id = _session_id(_find(target, herdr_api.agents()))
+    session_id = herdr_api.session_id(_find(target, herdr_api.agents()))
     if not session_id:
         raise Refused(f"herdr shows no session id for {target}; {open_tab}")
     with deliver.typing_lock(session_id):
@@ -221,12 +221,8 @@ def _update(aid: str, **fields) -> None:
 
 
 def _tie(aid: str, found: dict, **fields) -> None:
-    _update(aid, session_id=_session_id(found), pane_id=found["pane_id"],
+    _update(aid, session_id=herdr_api.session_id(found), pane_id=found["pane_id"],
             agent=found.get("name"), left_tab=None, **fields)
-
-
-def _session_id(found: dict) -> str | None:
-    return (found.get("agent_session") or {}).get("value")
 
 
 def _find(target: str, agents: list[dict]) -> dict:
@@ -263,7 +259,7 @@ def _inside(cwd: str | None, project: str) -> bool:
 def _free_session(reg: dict, agents: list[dict], target: str, aid: str) -> dict:
     """The target, when it can be identified and is nobody's but perhaps `aid`'s."""
     found = _find(target, agents)
-    if not _session_id(found):
+    if not herdr_api.session_id(found):
         raise Refused(f"herdr shows no session id for {target}, so it cannot be told apart")
     assistant = reg["assistant"] or {}
     # by pane too: after its own /clear the register still holds the old session id
@@ -315,7 +311,8 @@ def _screen_dialog(pane_id: str) -> dict | None:
 
 def _occurrence(found: dict, dialog: dict) -> str:
     """This dialog, in this session, at this point of its run: the same words come back."""
-    seen = f"{_session_id(found)}\n{found.get('state_change_seq')}\n{dialog['fingerprint']}"
+    session_id, seq = herdr_api.session_id(found), found.get("state_change_seq")
+    seen = f"{session_id}\n{seq}\n{dialog['fingerprint']}"
     return hashlib.sha256(seen.encode("utf-8")).hexdigest()[:12]
 
 

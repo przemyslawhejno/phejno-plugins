@@ -79,7 +79,7 @@ def flush(aid: str) -> str:
             held, found = _locate(assignment)
             if held:
                 return held
-            session_id = found["agent_session"]["value"]
+            session_id = herdr_api.session_id(found)
         with typing_lock(session_id):
             return _deliver(aid, session_id)
     except herdr_api.HerdrError:
@@ -187,7 +187,7 @@ def _locate(assignment: dict) -> tuple[str, dict]:
     if found is None:
         occupied = any(a.get("pane_id") == assignment["pane_id"] for a in agents)
         return "held:changed" if occupied else "held:gone", {}
-    if not (assignment["session_id"] or (found.get("agent_session") or {}).get("value")):
+    if not (assignment["session_id"] or herdr_api.session_id(found)):
         return "held:gone", {}
     return "", found
 

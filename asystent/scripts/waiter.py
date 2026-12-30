@@ -46,17 +46,13 @@ LEAVE = (0, "")
 RENEW = "asystent: waiter renewal; no action needed, end the turn so that a new waiter starts."
 
 
-def _session(agent: dict) -> str | None:
-    return (agent.get("agent_session") or {}).get("value")
-
-
 def _condition(kind: str, key: str, aid: str | None, pane: str | None, text: str) -> dict:
     return {"key": key, "kind": kind, "aid": aid, "pane": pane, "text": text}
 
 
 def _place(agent: dict) -> str:
     """The session and its pane: one conversation can be resumed in two, each with its number."""
-    return f"{_session(agent) or ''}@{agent['pane_id']}"
+    return f"{herdr_api.session_id(agent) or ''}@{agent['pane_id']}"
 
 
 def _numbering(reg: dict, agent: dict) -> str:
@@ -94,7 +90,7 @@ def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
                 and now - gone["since"] >= MISSING_S):
             there = [a for a in agents if a.get("pane_id") == pane]
             # a Claude without a session id may still turn out to be the one we miss
-            if not any(a.get("agent") == "claude" and not _session(a) for a in there):
+            if not any(a.get("agent") == "claude" and not herdr_api.session_id(a) for a in there):
                 kind, text = (
                     ("changed", f"another session now runs in its pane {pane}") if there else
                     ("pane_closed", f"its pane {pane} is closed or the agent in it exited"))

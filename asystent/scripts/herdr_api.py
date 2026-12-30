@@ -96,13 +96,18 @@ def prompt(target: str, text: str, working: bool) -> str:
     return "started"
 
 
+def session_id(agent: dict) -> str | None:
+    """The Claude session id herdr shows for this agent."""
+    return (agent.get("agent_session") or {}).get("value")
+
+
 def resolve(assignment: dict, agents: list[dict]) -> dict | None:
     """The live agent that is this assignment's session; a pane id alone never proves it."""
-    session_id = assignment.get("session_id")
+    wanted = assignment.get("session_id")
     name = assignment.get("agent")
     for found in agents:
-        if session_id:
-            if (found.get("agent_session") or {}).get("value") == session_id:
+        if wanted:
+            if session_id(found) == wanted:
                 return found
         elif name and found.get("name") == name and found.get("pane_id") == assignment.get("pane_id"):
             return found

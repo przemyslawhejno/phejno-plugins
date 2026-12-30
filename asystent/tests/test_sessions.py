@@ -8,16 +8,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeHerdr
+from helpers import FakeHerdr, composer_screen
 
 import deliver
 import herdr_api
+import notifier
 import sessions
 import store
+import waiter
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 RULE = "─" * 60
-EMPTY = f"{RULE}\n❯\u00a0\n{RULE}\n  ⏵⏵ auto mode on\n"
+EMPTY = composer_screen()
 
 
 def fixture(name: str) -> str:
@@ -200,7 +202,14 @@ class OpenTest(Case):
                 other.join(5)
                 self.assertEqual(outcome, ["refused"])
 
-    def test_a_trust_prompt_keeps_the_tab_and_the_brief_waits_for_the_owner(self):
+    def test_a_start_held_at_a_trust_prompt_is_followed_by_the_waiter_to_its_quiet(self):
+        clock = [1_000_000.0]
+        self.patch(mock.patch.object(store, "now", lambda: clock[0]))
+        self.patch(mock.patch.object(
+            waiter, "pause", lambda _, seconds: clock.__setitem__(0, clock[0] + seconds) or []))
+        self.patch(mock.patch.object(waiter, "claude_pid", lambda: None))
+        self.patch(mock.patch.object(notifier, "show", lambda *_: None))
+        store.update(lambda reg: reg.update(assistant={"session_id": "me", "pane_id": "w1:p0"}))
         self.herdr.respond("agent", "start", error="agent_not_ready")
         self.herdr.set_screen("w9:p1", fixture("trust.ansi"))
         aid = self.new()
@@ -215,12 +224,24 @@ class OpenTest(Case):
         self.assertEqual(len(self.calls("pane", "report-metadata")), 1)
 
         self.herdr.set_agents([agent("w9:p1", None, "csv", status="blocked")])
-        self.assertEqual(deliver.flush(aid), "held:gone")
-        self.herdr.set_agents([agent("w9:p1", "new", "csv")])
+        woken = waiter.wait("me")[1]
+        self.assertIn(f"{aid} session csv blocked: ", woken)
+        self.assertIn(f"{aid} session csv pane_blocked: ", woken)
+        store.ack(store.unacked()[-1]["seq"])
+        self.assertIn("renewal", waiter.wait("me", max_s=30)[1])
+        self.assertEqual(self.calls("agent", "prompt"), [])
+
+        # the owner accepts; the waiter types the brief and watches the session stop
+        self.herdr.set_agents([agent("w9:p1", "new", "csv", seq=4)])
         self.herdr.set_screen("w9:p1", EMPTY)
-        self.assertEqual(deliver.flush(aid), "sent")
+        accepted = clock[0]
+        code, woken = waiter.wait("me", max_s=900)
+        self.assertEqual(code, 2)
+        self.assertIn(f"{aid} session csv quiet: ", woken)
         self.assertEqual([c[2] for c in self.calls("agent", "prompt")], ["w9:p1"])
-        self.assertEqual(self.assignment()["session_id"], "new")
+        found = self.assignment()
+        self.assertEqual((found["session_id"], found["messages"][0]["state"]), ("new", "sent"))
+        self.assertAlmostEqual(clock[0] - accepted, waiter.QUIET_S, delta=20)
 
     def failed_start(self) -> str:
         self.herdr.respond("agent", "start", error="agent_start_failed")
