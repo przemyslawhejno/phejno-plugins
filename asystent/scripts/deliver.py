@@ -29,9 +29,9 @@ def doorbell(aid: str, message: dict, assignment: dict) -> str:
     if kind == "adoption":
         return (f"{read}. It only asks how you report; "
                 "your current work and permissions stay as they are.")
-    if not assignment["approvals"]:
-        raise store.StoreError(f"{aid} has no approval to relay with its {kind}")
-    approval = assignment["approvals"][-1]
+    approval = message.get("approval")
+    if approval is None:
+        raise store.StoreError(f"{aid}/{message['n']} carries no approval to relay")
     words = _one_line(approval["words"])
     if len(words) > QUOTE_LIMIT:
         words = words[:QUOTE_LIMIT - 1] + "…"
@@ -49,12 +49,12 @@ def _one_line(text: str) -> str:
 
 def flush(aid: str) -> str:
     """Delivers the oldest queued message, if the session can take it now."""
-    if _queued(store.messages(aid)) is None:
+    if not store.messages(aid):
         return "nothing"
     with open(store.assignment_dir(aid) / "flush.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assignment = store.load()["assignments"][aid]
-        message = _queued(assignment["messages"])
+        message = _next(assignment)
         if message is None:
             return "nothing"
         line = doorbell(aid, message, assignment)
@@ -67,12 +67,8 @@ def flush(aid: str) -> str:
 def flush_all() -> dict[str, str]:
     results = {}
     for aid, assignment in store.load()["assignments"].items():
-        if _queued(assignment["messages"]) is None:
-            continue
-        try:
+        if _next(assignment) is not None:
             results[aid] = flush(aid)
-        except store.StoreError:
-            continue  # a missing approval must not hold up the others; overdue() reports it
     return results
 
 
@@ -80,6 +76,8 @@ def overdue(now: float) -> list[dict]:
     """Messages not typed, or typed and not acknowledged, for over 15 minutes."""
     late = []
     for aid, assignment in store.load()["assignments"].items():
+        if assignment["state"] == "closed":
+            continue
         for message in assignment["messages"]:
             if message["state"] == "received":
                 continue
@@ -89,8 +87,11 @@ def overdue(now: float) -> list[dict]:
     return late
 
 
-def _queued(messages: list[dict]) -> dict | None:
-    return next((m for m in messages if m["state"] == "queued"), None)
+def _next(assignment: dict) -> dict | None:
+    """The message to type next; a closed assignment gets none."""
+    if assignment["state"] == "closed":
+        return None
+    return next((m for m in assignment["messages"] if m["state"] == "queued"), None)
 
 
 def _deliver(aid: str, assignment: dict, n: int, line: str) -> str:
@@ -119,20 +120,22 @@ def _deliver(aid: str, assignment: dict, n: int, line: str) -> str:
         state = composer.classify(herdr_api.screen(pane_id))
         if state != "empty":
             return f"held:{state}"
-    store.set_message(aid, n, state="sending", typed_at=store.now())
+    if not _move(aid, n, "queued", state="sending", typed_at=store.now()):
+        return "nothing"  # dropped while the composer was being read
     try:
         outcome = herdr_api.prompt(pane_id, line, working=status == "working")
     except herdr_api.HerdrError as exc:
         if exc.code != "agent_blocked":
             raise
         # herdr refuses a blocked agent before typing, so this one can be tried again
-        store.set_message(aid, n, state="queued")
+        _move(aid, n, "sending", state="queued")
         return "held:blocked"
     result = "sent"
     if outcome != "started":
         result = _settle(pane_id, line, enters=2 if outcome == "stalled" else 0)
     if result == "sent":
-        _mark_sent(aid, n)
+        # the session may have acknowledged before the prompt returned
+        _move(aid, n, "sending", state="sent")
     return result
 
 
@@ -151,11 +154,13 @@ def _settle(pane_id: str, line: str, enters: int) -> str:
         enters -= 1
 
 
-def _mark_sent(aid: str, n: int) -> None:
-    def mark(reg: dict) -> None:
+def _move(aid: str, n: int, was: str, **fields) -> bool:
+    """Changes a message only while its state is `was`: others write it while we work."""
+    def change(reg: dict) -> bool:
         for message in reg["assignments"][aid]["messages"]:
-            # the session may have acknowledged before the prompt returned
-            if message["n"] == n and message["state"] == "sending":
-                message["state"] = "sent"
+            if message["n"] == n and message["state"] == was:
+                message.update(fields)
+                return True
+        return False
 
-    store.update(mark)
+    return store.update(change)

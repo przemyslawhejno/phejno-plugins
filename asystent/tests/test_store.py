@@ -67,7 +67,7 @@ class RegisterTest(StoreTest):
 
     def test_directories_are_private(self):
         self.new()
-        store.add_message("A1", "brief", "treść")
+        store.add_message("A1", "message", "treść")
         for path in (self.home, store.assignment_dir("A1")):
             self.assertEqual(0o700, stat.S_IMODE(path.stat().st_mode), path)
 
@@ -113,6 +113,7 @@ class RegisterTest(StoreTest):
 
     def test_messages(self):
         self.new()
+        store.approve("A1", "tak", "wymagania")
         first = store.add_message("A1", "brief", "zażółć")
         second = store.add_message("A1", "message", "dalej")
         self.assertEqual((1, "brief", "queued", self.clock),
@@ -124,6 +125,32 @@ class RegisterTest(StoreTest):
         self.assertEqual(["queued", "sent"], [m["state"] for m in store.messages("A1")])
         self.assertEqual(5, store.messages("A1")[1]["sent_at"])
 
+    def test_brief_and_approval_messages_keep_the_approval_in_force(self):
+        self.new()
+        for kind in ("brief", "approval"):
+            with self.subTest(kind=kind), self.assertRaises(store.StoreError):
+                store.add_message("A1", kind, "x")
+        self.assertEqual([], store.messages("A1"))
+        self.assertFalse(store.assignment_dir("A1").exists())
+        store.approve("A1", "tak", "wymagania")
+        store.add_message("A1", "brief", "x")
+        store.approve("A1", "wydawaj", "wydanie")
+        store.add_message("A1", "approval", "x")
+        store.add_message("A1", "message", "x")
+        first, second = self.assignment()["approvals"]
+        self.assertEqual([first, second, None],
+                         [m.get("approval") for m in store.messages("A1")])
+
+    def test_close_drops_the_queued_messages(self):
+        self.new()
+        for text in ("a", "b", "c"):
+            store.add_message("A1", "message", text)
+        store.set_message("A1", 1, state="sent")
+        store.set_message("A1", 2, state="sending")
+        store.close_assignment("A1")
+        self.assertEqual("closed", self.assignment()["state"])
+        self.assertEqual(["sent", "sending", "dropped"], [m["state"] for m in store.messages("A1")])
+
     def test_unknown_kind_or_id_raises(self):
         self.new()
         calls = [
@@ -132,6 +159,7 @@ class RegisterTest(StoreTest):
             lambda: store.add_event("A9", "quiet", "x"),
             lambda: store.add_event(None, "done", "x"),
             lambda: store.approve("A9", "tak", "all"),
+            lambda: store.close_assignment("A9"),
             lambda: store.note("A1", "idea", "x"),
             lambda: store.note("A9", "order", "x"),
             lambda: store.add_message("A1", "doorbell", "x"),
@@ -228,6 +256,15 @@ class EventTest(StoreTest):
                 store.add_event("A1", "paused", "na CI")
                 store.add_event("A1", kind, "x")
                 self.assertEqual("", self.assignment()["waits_for"])
+
+    def test_a_report_on_a_closed_assignment_is_only_an_event(self):
+        store.add_event("A1", "progress", "testy")
+        store.close_assignment("A1")
+        closed = self.assignment()
+        for kind in ("question", "progress", "paused", "done"):
+            store.add_event("A1", kind, "po czasie")
+        self.assertEqual(closed, self.assignment())
+        self.assertEqual(5, len(store.unacked()))
 
     def test_condition_events_leave_the_assignment_alone(self):
         before = self.assignment()

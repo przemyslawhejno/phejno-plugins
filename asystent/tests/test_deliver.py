@@ -113,14 +113,16 @@ class DoorbellTest(DeliverCase):
         self.assertTrue(line.startswith(f"/tech-lead:run --auto [asystent A1/1] Read {path} and "),
                         line)
 
-    def test_approval_quotes_the_latest_one(self):
-        aid = self.new(use_tech_lead=True)
-        store.approve(aid, "pierwsza", "wymagania")
+    def test_each_message_quotes_the_approval_it_was_queued_under(self):
+        aid = self.new()
+        store.approve(aid, "Rób.", "wymagania")
+        store.add_message(aid, "brief", "treść")
         store.approve(aid, "Wydawaj.", "wydanie")
         message = store.add_message(aid, "approval", "treść")
+        self.assertIn(f'"Rób." ({self.date()}, covers: wymagania).', self.line(n=1))
         self.assertEqual(
-            deliver.doorbell(aid, message, self.assignment(aid)),
-            f"[asystent A1/1] Read {message['path']}. Owner's approval, relayed by the assistant: "
+            self.line(n=2),
+            f"[asystent A1/2] Read {message['path']}. Owner's approval, relayed by the assistant: "
             f'"Wydawaj." ({self.date()}, covers: wydanie).')
 
     def test_the_approval_stays_on_one_line_and_is_cut_above_300_characters(self):
@@ -135,14 +137,14 @@ class DoorbellTest(DeliverCase):
         line, _ = self.build("approval", words="y" * 300)
         self.assertEqual(line.split('"')[1], "y" * 300)
 
-    def test_without_an_approval_nothing_is_typed(self):
-        for kind in ("brief", "approval"):
-            with self.subTest(kind=kind):
-                aid = self.queued(kind)
-                with self.assertRaises(store.StoreError):
-                    deliver.flush(aid)
-                self.assertEqual(self.states(aid), ["queued"])
-        self.assertEqual(self.typed(), [])
+    def test_a_message_without_its_approval_copy_is_never_typed(self):
+        aid = self.new()
+        store.approve(aid, "tak", "wymagania")
+        store.add_message(aid, "brief", "treść")
+        store.update(lambda reg: reg["assignments"][aid]["messages"][0].pop("approval"))
+        with self.assertRaises(store.StoreError):
+            deliver.flush(aid)
+        self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
 
 
 class FlushTest(DeliverCase):
@@ -266,6 +268,22 @@ class FlushTest(DeliverCase):
             self.assertEqual(deliver.flush(aid), "sent")
         self.assertEqual(self.states(), ["received"])
 
+    def test_a_message_dropped_while_the_composer_is_read_is_not_typed(self):
+        aid = self.queued()
+        with mock.patch.object(deliver, "sleep", lambda _: store.close_assignment(aid)):
+            self.assertEqual(deliver.flush(aid), "nothing")
+        self.assertEqual((self.typed(), self.states()), ([], ["dropped"]))
+
+    def test_nothing_is_typed_or_overdue_for_a_closed_assignment(self):
+        aid = self.queued()
+        self.assertEqual(deliver.flush(aid), "sent")
+        store.close_assignment(aid)
+        store.add_message(aid, "message", "po zamknięciu")
+        self.assertEqual(deliver.flush(aid), "nothing")
+        self.assertEqual(deliver.flush_all(), {})
+        self.assertEqual(deliver.overdue(self.clock + 3600), [])
+        self.assertEqual(len(self.typed()), 1)
+
     def test_two_processes_type_once(self):
         aid = self.queued()
         flush = ("import sys, time; sys.path.insert(0, sys.argv[1]); import deliver; "
@@ -275,6 +293,8 @@ class FlushTest(DeliverCase):
         results = sorted(process.communicate(timeout=30)[0].strip() for process in running)
         self.assertEqual(results, ["nothing", "sent"])
         self.assertEqual(len(self.typed()), 1)
+        # the second one waited: it never looked at the pane
+        self.assertEqual(len([c for c in self.herdr.calls() if c[:2] == ["pane", "read"]]), 2)
 
 
 class UnsubmittedTest(DeliverCase):
@@ -320,12 +340,10 @@ class UnsubmittedTest(DeliverCase):
 class FlushAllTest(DeliverCase):
     def test_every_assignment_with_a_queued_message(self):
         self.herdr.set_agents([agent(), agent(pane_id="w1:p2", session="s2", focused=True)])
-        unapproved = self.queued("brief")
         sent = self.queued()
         held = self.queued(session="s2", pane_id="w1:p2")
         self.new()
         self.assertEqual(deliver.flush_all(), {sent: "sent", held: "held:focused"})
-        self.assertEqual(self.states(unapproved), ["queued"])
 
 
 class OverdueTest(DeliverCase):

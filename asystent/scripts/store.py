@@ -127,6 +127,17 @@ def approve(aid: str, words: str, covers: str) -> None:
     update(add)
 
 
+def close_assignment(aid: str) -> None:
+    def close(reg: dict) -> None:
+        assignment = _assignment(reg, aid)
+        assignment["state"] = "closed"
+        for message in assignment["messages"]:
+            if message["state"] == "queued":
+                message["state"] = "dropped"
+
+    update(close)
+
+
 def note(aid: str, kind: str, text: str) -> None:
     _check_kind(kind, NOTE_KINDS)
     update(lambda reg: _assignment(reg, aid)["notes"].append(
@@ -160,6 +171,8 @@ def _append_event(event: dict) -> None:
 
 
 def _apply_report(assignment: dict, event: dict) -> None:
+    if assignment["state"] == "closed":
+        return
     kind, text = event["kind"], event["text"]
     assignment["state"] = REPORT_STATES[kind]
     assignment["last_report"] = {k: event[k] for k in ("seq", "time", "kind", "text", "file")}
@@ -249,13 +262,20 @@ def add_message(aid: str, kind: str, text: str) -> dict:
     _check_kind(kind, MESSAGE_KINDS)
 
     def add(reg: dict) -> dict:
-        messages = _assignment(reg, aid)["messages"]
+        assignment = _assignment(reg, aid)
+        relayed = {}
+        if kind in ("brief", "approval"):
+            if not assignment["approvals"]:
+                raise StoreError(f"{aid} has no approval to relay with its {kind}")
+            # an approval covers what it was given for, not what is approved later
+            relayed = {"approval": dict(assignment["approvals"][-1])}
+        messages = assignment["messages"]
         n = len(messages) + 1
         _private_dir(state_dir() / "assignments")
         path = _private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
         _write(path, text if text.endswith("\n") else text + "\n")
         message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
-                   "queued_at": now()}
+                   "queued_at": now(), **relayed}
         messages.append(message)
         return message
 
