@@ -1,0 +1,40 @@
+
+ [0m[38;2;215;119;87m▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;168;168;168mv2.1.358[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;168;168;168mHaiku 5.5 with medium effort · Claude Ultra[0m
+[0m[38;2;168;168;168m [0m[38;2;215;119;87m▝▝   ▝▝   [0m[38;2;168;168;168m~/Developement/local[0m
+
+
+[0m[38;2;168;168;168m[48;2;50;50;50m❯ [0m[38;2;255;255;255m[48;2;50;50;50mCall AskUserQuestion now with exactly one question 'Czy trasa ukryta ma być na wydruku?', header 'Wydruk', options [0m[48;2;50;50;50m  [0m
+[0m[48;2;50;50;50m  [0m[38;2;255;255;255m[48;2;50;50;50m'Tak, linią przerywaną (Recommended)' and 'Nie', each with a short description. Nothing else.[0m[48;2;50;50;50m                        [0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  [0m[1mAsk [0m[38;2;168;168;168m· [0mWydruk
+
+  Czy trasa ukryta ma być na wydruku?
+  [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mTak, linią przerywaną (Recommended)[0m
+       [0m[38;2;168;168;168mTrasa ukryta pojawi się na wydruku jako linia przerywana.[0m
+[0m[38;2;168;168;168m    2. [0mNie
+       [0m[38;2;168;168;168mTrasa ukryta nie będzie widoczna na wydruku.[0m
+[0m[38;2;168;168;168m    3. Type something else[0m
+
+  [0m[38;2;168;168;168m↑/↓ to navigate · enter to select · esc to cancel[0m

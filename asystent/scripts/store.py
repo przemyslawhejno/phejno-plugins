@@ -1,0 +1,277 @@
+"""The assistant's register and event log, on disk only."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, Iterator, TypeVar
+
+T = TypeVar("T")
+
+REPORT_STATES = {
+    "received": "working", "progress": "working", "question": "waiting",
+    "blocked": "waiting", "paused": "waiting", "done": "done", "failed": "failed",
+}
+CONDITION_KINDS = ("pane_blocked", "pane_closed", "quiet", "undelivered", "pause_check", "changed")
+WAKE_KINDS = ("question", "blocked", "done", "failed") + CONDITION_KINDS
+MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
+NOTE_KINDS = ("decision", "order")
+
+
+class StoreError(Exception):
+    pass
+
+
+def now() -> float:
+    return time.time()
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("ASYSTENT_HOME") or Path.home() / ".local/state/asystent")
+
+
+def assignment_dir(aid: str) -> Path:
+    return state_dir() / "assignments" / aid
+
+
+def _private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+    return path
+
+
+def _write(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def load() -> dict:
+    try:
+        text = (state_dir() / "register.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"schema": 1, "assistant": None, "assignments": {}, "watcher": None,
+                "woken": {}, "acked": [], "applied": 0}
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise StoreError(f"register is not valid JSON: {error}") from error
+
+
+@contextmanager
+def _locked() -> Iterator[None]:
+    with open(_private_dir(state_dir()) / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def update(fn: Callable[[dict], T]) -> T:
+    """Runs fn on the register under the lock; nothing is saved if it raises. Not reentrant."""
+    with _locked():
+        reg = load()
+        _apply_pending(reg)
+        result = fn(reg)
+        _write(state_dir() / "register.json",
+               json.dumps(reg, ensure_ascii=False, indent=2) + "\n")
+        return result
+
+
+def _assignment(reg: dict, aid: str) -> dict:
+    try:
+        return reg["assignments"][aid]
+    except KeyError:
+        raise StoreError(f"unknown assignment: {aid}") from None
+
+
+def _check_kind(kind: str, known) -> None:
+    if kind not in known:
+        raise StoreError(f"unknown kind: {kind}")
+
+
+def new_assignment(title: str, project: str, words: str, use_tech_lead: bool = False,
+                   adopted: bool = False) -> str:
+    def add(reg: dict) -> str:
+        aid = f"A{len(reg['assignments']) + 1}"
+        reg["assignments"][aid] = {
+            "title": title, "project": project, "words": words, "state": "draft",
+            "agent": None, "session_id": None, "pane_id": None, "adopted": adopted,
+            "use_tech_lead": use_tech_lead, "approvals": [], "questions": [], "notes": [],
+            "messages": [], "stage": "", "waits_for": "", "created": now(), "last_report": None,
+        }
+        return aid
+
+    return update(add)
+
+
+def approve(aid: str, words: str, covers: str) -> None:
+    def add(reg: dict) -> None:
+        assignment = _assignment(reg, aid)
+        if not words.strip():
+            raise StoreError("an approval needs the owner's words")
+        date = time.strftime("%Y-%m-%d", time.localtime(now()))
+        assignment["approvals"].append({"words": words, "date": date, "covers": covers})
+        if assignment["state"] == "draft":
+            assignment["state"] = "approved"
+
+    update(add)
+
+
+def note(aid: str, kind: str, text: str) -> None:
+    _check_kind(kind, NOTE_KINDS)
+    update(lambda reg: _assignment(reg, aid)["notes"].append(
+        {"kind": kind, "text": text, "time": now()}))
+
+
+def _events() -> list[dict]:
+    try:
+        raw = (state_dir() / "events.jsonl").read_bytes()
+    except FileNotFoundError:
+        return []
+    events = []
+    for line in raw.split(b"\n"):
+        try:
+            events.append(json.loads(line.decode("utf-8")))
+        except ValueError:
+            continue  # empty, or cut off by a writer that died
+    return events
+
+
+def _append_event(event: dict) -> None:
+    with open(state_dir() / "events.jsonl", "a+b") as log:
+        line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        if log.tell():
+            log.seek(-1, os.SEEK_END)
+            if log.read(1) != b"\n":
+                line = b"\n" + line
+        log.write(line)
+        log.flush()
+        os.fsync(log.fileno())
+
+
+def _apply_report(assignment: dict, event: dict) -> None:
+    kind, text = event["kind"], event["text"]
+    assignment["state"] = REPORT_STATES[kind]
+    assignment["last_report"] = {k: event[k] for k in ("seq", "time", "kind", "text", "file")}
+    if kind == "question":
+        assignment["questions"].append({"seq": event["seq"], "text": text, "answered_at": None})
+    elif kind == "progress":
+        assignment["stage"] = text
+    assignment["waits_for"] = text if kind == "paused" else ""
+
+
+def _apply_pending(reg: dict) -> None:
+    """Applies what a writer that died between the log and the register left out."""
+    for event in _events():
+        if event["seq"] <= reg["applied"]:
+            continue
+        assignment = reg["assignments"].get(event["aid"])
+        if event["kind"] in REPORT_STATES and assignment:
+            _apply_report(assignment, event)
+        reg["applied"] = event["seq"]
+
+
+def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
+              pane: str | None = None, key: str | None = None) -> int:
+    _check_kind(kind, (*REPORT_STATES, *CONDITION_KINDS))
+
+    def add(reg: dict) -> int:
+        assignment = None
+        if aid is not None or kind in REPORT_STATES:
+            assignment = _assignment(reg, aid)
+        events = _events()
+        if key is not None:
+            for event in events:
+                if event["key"] == key:
+                    return event["seq"]
+        # the log can be shorter than the register after a power loss
+        last = max([reg["applied"], *reg["acked"], *map(int, reg["woken"]),
+                    *(e["seq"] for e in events)])
+        event = {"seq": last + 1, "time": now(),
+                 "aid": aid, "kind": kind, "text": text, "file": file, "pane": pane, "key": key}
+        _append_event(event)
+        if kind in REPORT_STATES:
+            _apply_report(assignment, event)
+        reg["applied"] = event["seq"]
+        return event["seq"]
+
+    return update(add)
+
+
+def unacked() -> list[dict]:
+    reg = load()
+    acked = set(reg["acked"])
+    return [{**event, "woken_at": reg["woken"].get(str(event["seq"]))}
+            for event in _events() if event["seq"] not in acked]
+
+
+def mark_woken(seqs: list[int], now: float) -> None:
+    update(lambda reg: reg["woken"].update({str(seq): now for seq in seqs}))
+
+
+def ack(seq: int) -> None:
+    def add(reg: dict) -> None:
+        acked = set(reg["acked"])
+        acked.update(
+            e["seq"] for e in _events()
+            if e["seq"] <= seq and (str(e["seq"]) in reg["woken"] or e["kind"] not in WAKE_KINDS))
+        reg["acked"] = sorted(acked)
+
+    update(add)
+
+
+def open_questions(aid: str) -> list[dict]:
+    return [q for q in _assignment(load(), aid)["questions"] if q["answered_at"] is None]
+
+
+def answer_question(aid: str, seq: int) -> None:
+    def answer(reg: dict) -> None:
+        for question in _assignment(reg, aid)["questions"]:
+            if question["seq"] == seq:
+                question["answered_at"] = now()
+                return
+        raise StoreError(f"{aid} has no question {seq}")
+
+    update(answer)
+
+
+def add_message(aid: str, kind: str, text: str) -> dict:
+    _check_kind(kind, MESSAGE_KINDS)
+
+    def add(reg: dict) -> dict:
+        messages = _assignment(reg, aid)["messages"]
+        n = len(messages) + 1
+        _private_dir(state_dir() / "assignments")
+        path = _private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
+        _write(path, text if text.endswith("\n") else text + "\n")
+        message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
+                   "queued_at": now()}
+        messages.append(message)
+        return message
+
+    return update(add)
+
+
+def messages(aid: str) -> list[dict]:
+    return _assignment(load(), aid)["messages"]
+
+
+def set_message(aid: str, n: int, **fields) -> None:
+    def change(reg: dict) -> None:
+        for message in _assignment(reg, aid)["messages"]:
+            if message["n"] == n:
+                message.update(fields)
+                return
+        raise StoreError(f"{aid} has no message {n}")
+
+    update(change)
