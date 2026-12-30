@@ -89,3 +89,55 @@ Fix: Task 8: `risk: ["security"]`, lens `security`, effort high. Task 6: effort 
 Every requirement id is claimed by a task (gaps in substance are above). Dependencies have no cycle, and tasks 1-3 and then 5-7 are parallel where files allow. File ownership does not overlap within a wave. The hygiene task is present and depends on every code task. `replaces` is empty, correct for a new plugin. The subscription names in Task 3 exist in the 0.9.5 schema. Lenses on tasks 4 and 7 match their risks.
 
 PLAN NEEDS CHANGES
+
+## Round 2
+
+Reviewed at f6141a7 against the revised plan, ledger, spec (R15, R24, R28) and the second round of spikes.
+
+### Round 1 findings
+
+- C1: mostly resolved (session id, `resolve`, `changed`, `rebind`). The missing-id case is open: N2.
+- C2: mostly resolved. Events are durable, re-wake is delayed, and arming on message and session start is observed to work after Esc. The key rule adds a new loop: N1.
+- I1: resolved in principle; the `/clear` path is not buildable as written: N3.
+- I2: resolved. I3: resolved (`claude_pid`; the process name is `claude` here). I4, I5, I6, I7, I8, I9: resolved.
+- I10: resolved for permission prompts, with a captured fixture.
+- I11: resolved by the command table. I12: resolved (label on open, adopt, report, close). I13: resolved (brief passage, merge and push scenario). I14: resolved.
+
+### Critical
+
+**N1. Tasks 1, 6: acknowledging a condition that still holds wakes the assistant again at once, in a loop.**
+`add_event` drops a repeated `key` only while the earlier event is unacknowledged, and a Task 1 test fixes that behaviour. A pane waiting at a permission prompt stays `blocked` with the same `state_change_seq`. The assistant tells the owner, acks, the next waiter compares state, adds the same key as a new event with no `woken_at`, and wakes immediately. This repeats until the owner answers the prompt; closed panes, quiet sessions, long pauses and overdue messages behave the same. It burns tokens and is the "wakes in a loop" case of Review Focus 2.
+Fix: a key is unique for good, acknowledged or not; a new occurrence must have a new key. Define keys per kind: blocked = session id + `state_change_seq`; closed or changed = assignment + old session id; quiet = assignment + last report seq + `state_change_seq`; pause = paused report seq + number of full hours; undelivered = assignment + message number. Change the Task 1 test, and add to Task 6: condition acked and still true, no wake.
+
+### Important
+
+**N2. Tasks 3, 4, 7: an assignment without a session id can never receive its brief.**
+After a trust prompt, `session_id` is "filled later by the first `received`". But `resolve` returns `None` without an id, so `flush` holds the brief, and `received` cannot come before the brief. The same happens if herdr has not yet recorded the id when `agent start` returns. (My round 1 fix suggested this; it was wrong.)
+Fix: while the id is empty, `resolve` accepts the agent with the unique name given at `open`, in the stored pane, and saves its `agent_session.value` before typing. herdr clears the name when that agent exits or is replaced, so a stranger does not match. Test: trust prompt accepted, then the brief is sent.
+
+**N3. Tasks 1, 8: the assistant's role is lost, or unwatched, after `/clear`.**
+The rule needs "the `claude` process registered with the waiter", but the register holds only `watcher.pid`, not stated to be Claude's, and `watcher` may be `None`. Also, matching hooks run in parallel (hooks reference), so on `SessionStart` `hook-arm` can check the new session id before `hook-session-start` has stored it, and leave without arming.
+Fix: store `claude_pid` in `assistant` at `start` and on each rebind, and compare with that. Put the rebind in one locked function which both hooks call first. Test both orders.
+
+**N4. Tasks 4, 6: a held message is retried only on a status change, but `draft` and `focused` end without one.**
+An idle worker whose owner clears the draft or switches tab changes no status. The message then stays until 15 minutes pass and is reported as undelivered. `focused` makes this common: after `bring_owner` or a clicked notification the owner is in exactly that pane. The scenario "goes out once it is cleared" would fail.
+Fix: subscribe to `pane.focused`, and also run `flush_all` every 15 s while anything is queued. Test: draft cleared with no event, message sent.
+
+**N5. Task 9: the `SendMessage` fallback delivers the same instruction twice.**
+The message stays `queued`, so the waiter types the doorbell as soon as the pane is free, and the worker may act on it again. Nothing says how the target in `ListAgents` is matched to the assignment.
+Fix: add an A command `handed <aid> <n>`, run before `SendMessage`, which sets the state to `sent` under the flush lock and refuses if the state is not `queued`. Use the fallback only for a target matched by session id. Say in the brief and in the adoption rules that each message number is carried out once.
+
+**N6. Task 13: the notifier can stop working silently, after herdr's own notifications are switched off.**
+`run()` has no rule for new panes (status subscriptions are per pane), for a closed socket or herdr restart, or for its own death; it is started only by `start` and at herdr startup. The owner then gets no notice of blocked sessions, new ones first of all.
+Fix: give it the waiter's rules (resubscribe on pane changes, reconnect and compare state) with tests, and let `hook-arm` start it when it is not running. In the README, advise turning herdr's delivery off only after the owner's click test has passed.
+
+### Checked, no blocking finding
+
+- Arming without `Interrupt`/`StopFailure` hooks is sound: a waiter armed at the message outlives Esc and an API error, and the wake re-arms it. A wake landing in mid-turn is unobserved, but its event is kept, woken again after 5 minutes, and tested end to end.
+- `ack(seq)` against `woken_at` is sound: an event added after the wake survives.
+- `focused` as a hold reason is right, given N4. `agent list` showed one focused pane across all workspaces.
+- Compaction keeps the role with or without a new session id, given N3.
+- Task 13 sits correctly in the ledger: depends on 3, needed by 8 and 12, no file overlap. Ptyxis is on the session bus here, and notify-send has the options named.
+- Keeping approvals and briefs out of `SendMessage` is right.
+
+PLAN NEEDS CHANGES

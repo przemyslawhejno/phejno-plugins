@@ -31,4 +31,9 @@ Plan and ledger written, `ledger.py check` passes. Independent plan review dispa
 Findings: 2 Critical, 14 Important, 7 Minor. All Critical and Important applied; Minor applied except M1's extra guard beyond holding a focused pane (the remaining milliseconds are stated in the README). Differences from the proposed fixes: no `Interrupt` or `StopFailure` hook, because a waiter armed on `UserPromptSubmit` was observed to survive Esc.
 Report: /home/przemyslaw-hejno/Developement/phejno-plugins/docs/initiatives/2026-12-30-asystent/research/plan-review.md
 Requirement added by the owner: R28, clicking a GNOME notification opens the session ("gdy pojawia sie powiadomienie z herdr w gnome to klikniecie nie przekierowuje do sesji"). New Task 13.
-Ruling: Claude Code's own cross-session `SendMessage` is a fallback for held ordinary messages, not the main channel — its tool description says messages are held for approval across permission modes and never carry the user's authority, and a script cannot call it. Not tried here.
+Ruling (superseded in round 2): Claude Code's own cross-session `SendMessage` is a fallback for held ordinary messages, not the main channel — its tool description says messages are held for approval across permission modes and never carry the user's authority, and a script cannot call it. Not tried here.
+
+## 2026-12-30 plan review, round 2
+Findings: 1 Critical, 5 Important; none changes the architecture. N1-N4 and N6 applied as proposed. N5 resolved by dropping the `SendMessage` fallback: with N4 held messages are retried every 15 s, and a second channel could deliver twice. This is the decision in force.
+Round limit of 2 reached; the round 2 fixes themselves were not reviewed again.
+Waiting for the owner's approval of the plan.
