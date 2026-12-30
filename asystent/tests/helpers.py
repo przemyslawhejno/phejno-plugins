@@ -18,6 +18,15 @@ SCRIPTS = os.path.abspath(
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
+
+def composer_screen(typed: str = "") -> str:
+    """A composer holding `typed`, wrapped as the terminal wraps it."""
+    rule = "─" * 60
+    chunks = [typed[i:i + 50] for i in range(0, len(typed), 50)] or [""]
+    rows = [f"❯\u00a0{chunks[0]}", *(f"  {chunk}" for chunk in chunks[1:])]
+    return "\n".join([rule, *rows, rule, "  ⏵⏵ auto mode on"]) + "\n"
+
+
 STUB = r'''
 import fcntl, json, os, sys
 from pathlib import Path

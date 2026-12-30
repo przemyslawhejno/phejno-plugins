@@ -128,14 +128,18 @@ def label(pane_id: str, task: str | None, stage: str | None) -> None:
     call("pane", "report-metadata", pane_id, "--source", "asystent", *tokens)
 
 
+def socket_path() -> str:
+    return os.environ.get("HERDR_SOCKET_PATH") or str(
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "herdr" / "herdr.sock"
+    )
+
+
 class Events:
     """Subscription on the herdr socket; it is in place once the constructor returns."""
 
     def __init__(self, pane_ids: list[str]):
-        path = os.environ.get("HERDR_SOCKET_PATH") or str(
-            Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-            / "herdr" / "herdr.sock"
-        )
+        path = socket_path()
         panes = list(dict.fromkeys(pane_ids))
         while True:
             try:

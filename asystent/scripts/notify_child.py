@@ -39,9 +39,9 @@ def on_click(bus: Gio.DBusConnection, session_id: str, token: str | None) -> Non
         pass  # no Ptyxis on the bus
 
 
-def _replace_earlier(bus: Gio.DBusConnection, session_id: str, replaced) -> None:
-    """Takes over the session's bus name; `replaced` runs when a later child takes it."""
-    name = "pl.hejno.asystent.s" + hashlib.sha1(session_id.encode()).hexdigest()
+def _replace_earlier(bus: Gio.DBusConnection, slot: str, replaced) -> None:
+    """Takes over the slot's bus name; `replaced` runs when a later child takes it."""
+    name = "pl.hejno.asystent.s" + hashlib.sha1(slot.encode()).hexdigest()
     bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost",
                          "/org/freedesktop/DBus", name, Gio.DBusSignalFlags.NONE,
                          lambda *_: replaced())
@@ -52,7 +52,7 @@ def _replace_earlier(bus: Gio.DBusConnection, session_id: str, replaced) -> None
 
 
 def main(argv: list[str]) -> None:
-    session_id, title, body = argv
+    session_id, title, body, *slot = argv
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     bus.set_exit_on_close(False)
     loop = GLib.MainLoop()
@@ -79,7 +79,7 @@ def main(argv: list[str]) -> None:
             pass  # the server is gone, and its notifications with it
         loop.quit()
 
-    _replace_earlier(bus, session_id, replaced)
+    _replace_earlier(bus, slot[0] if slot else session_id, replaced)
     # Before Notify, so no signal is missed; they wait in the queue until the loop runs.
     bus.signal_subscribe(SERVICE, SERVICE, None, PATH, None, Gio.DBusSignalFlags.NONE, signalled)
     seen["id"] = _call(bus, SERVICE, PATH, SERVICE, "Notify", GLib.Variant("(susssasa{sv}i)", (

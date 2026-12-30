@@ -86,18 +86,28 @@ def flush(aid: str) -> str:
         return "held:unknown"
 
 
-def flush_all() -> dict[str, str]:
+def flush_all(before_each=lambda: None) -> dict[str, str]:
     results = {}
     for aid, assignment in store.load()["assignments"].items():
-        if _next(assignment) is not None:
+        message = _next(assignment)
+        if message is None:
+            continue
+        before_each()
+        try:
             results[aid] = flush(aid)
+        except Exception as error:  # one broken delivery must not stop the others
+            results[aid] = "held:unknown"
+            store.add_event(
+                aid, "undelivered",
+                f"message {message['n']} ({message['kind']}) could not be delivered: "
+                f"{type(error).__name__}: {error}", key=f"undelivered:{aid}:{message['n']}")
     return results
 
 
-def overdue(now: float) -> list[dict]:
+def overdue(now: float, reg: dict | None = None) -> list[dict]:
     """Messages not typed, or typed and not acknowledged, for over 15 minutes."""
     late = []
-    for aid, assignment in store.load()["assignments"].items():
+    for aid, assignment in (reg or store.load())["assignments"].items():
         if assignment["state"] == "closed":
             continue
         for message in assignment["messages"]:

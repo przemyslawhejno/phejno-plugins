@@ -30,9 +30,11 @@ def find(agents: list[dict], key: str) -> dict | None:
             or next((a for a in agents if a["pane_id"] == key), None))
 
 
-def show(title: str, body: str, session_id: str) -> None:
+def show(title: str, body: str, session_id: str, slot: str | None = None) -> None:
+    """A click opens the session. The next notification in the same slot replaces this one;
+    without a `slot` that is the session's."""
     child = subprocess.Popen(
-        [SYSTEM_PYTHON, str(CHILD), session_id, title, body],
+        [SYSTEM_PYTHON, str(CHILD), session_id, title, body, *([slot] if slot else [])],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
