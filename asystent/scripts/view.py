@@ -38,7 +38,7 @@ def _printable(text: str, keep: str = "") -> str:
         else " " for c in text)
 
 
-def _line(text: str, width: int) -> str:
+def one_line(text: str, width: int) -> str:
     text = " ".join(_printable(text).split())
     if sum(map(_width, text)) <= width:
         return text
@@ -124,7 +124,7 @@ def _name(found: dict) -> str:
 
 
 def _render(found: list[tuple[str, ...]]) -> str:
-    rows = [HEADERS] + [tuple(map(_line, row, WIDTHS)) for row in found]
+    rows = [HEADERS] + [tuple(map(one_line, row, WIDTHS)) for row in found]
     widths = [max(sum(map(_width, cell)) for cell in column) for column in zip(*rows)]
     return "\n".join(
         "  ".join(cell + " " * (width - sum(map(_width, cell)))
@@ -169,9 +169,9 @@ def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
     events = []
     for event in store.unacked():
         source = event["aid"] or f"pane {event['pane']}"
-        file = f" (file: {_line(event['file'], EVENT_WIDTH)})" if event["file"] else ""
+        file = f" (file: {one_line(event['file'], EVENT_WIDTH)})" if event["file"] else ""
         events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}: "
-                                     f"{_line(event['text'], EVENT_WIDTH)}{file}",
+                                     f"{one_line(event['text'], EVENT_WIDTH)}{file}",
                        event["kind"] in store.WAKE_KINDS))
     by_age = {name: [item for _, item in sorted(found, key=lambda pair: pair[0])]
               for name, found in (("questions", questions), ("approvals", approvals),

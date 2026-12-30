@@ -9,6 +9,7 @@ import fcntl
 import re
 import time
 import unicodedata
+from typing import Callable
 
 import composer
 import herdr_api
@@ -78,18 +79,19 @@ def flush(aid: str) -> str:
         return "held:unknown"
 
 
-def flush_all() -> dict[str, str]:
+def flush_all(before_each: Callable[[], None] = lambda: None) -> dict[str, str]:
     results = {}
     for aid, assignment in store.load()["assignments"].items():
         if _next(assignment) is not None:
+            before_each()
             results[aid] = flush(aid)
     return results
 
 
-def overdue(now: float) -> list[dict]:
+def overdue(now: float, reg: dict | None = None) -> list[dict]:
     """Messages not typed, or typed and not acknowledged, for over 15 minutes."""
     late = []
-    for aid, assignment in store.load()["assignments"].items():
+    for aid, assignment in (reg or store.load())["assignments"].items():
         if assignment["state"] == "closed":
             continue
         for message in assignment["messages"]:
