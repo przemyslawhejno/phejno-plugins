@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,34 +15,101 @@ from helpers import SCRIPTS, FakeHerdr
 
 import notifier
 
-NOTIFY = r'''
-import json, os, sys, time
-from pathlib import Path
-
-root = Path(__file__).resolve().parent
-config = json.loads((root / "config.json").read_text())
-with open(root / "notify.jsonl", "a", encoding="utf-8") as log:
-    log.write(json.dumps({"args": sys.argv[1:], "waiter": os.getppid()}) + "\n")
-while config["hold"] and not (root / "release").exists():
-    time.sleep(0.01)
-if config["click"]:
-    fd = int(sys.argv[sys.argv.index("--activation-token-fd") + 1])
-    os.write(fd, (config["token"] + "\n").encode())
-    print("default")
-'''
-
-GDBUS = r'''
+# The notification server and the terminal; it does what the test writes to `commands`.
+DESKTOP = r"""
 import json, sys
 from pathlib import Path
+from gi.repository import Gio, GLib
 
-root = Path(__file__).resolve().parent
-with open(root / "gdbus.jsonl", "a", encoding="utf-8") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\n")
-if "org.freedesktop.DBus.NameHasOwner" in sys.argv:
-    print("(%s,)" % ("true" if json.loads((root / "config.json").read_text())["ptyxis"] else "false"))
-'''
+root = Path(sys.argv[1])
+XML = '''<node>
+<interface name="org.freedesktop.Notifications">
+ <method name="Notify">
+  <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+  <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+  <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/>
+ </method>
+</interface>
+<interface name="org.freedesktop.Application">
+ <method name="Activate"><arg type="a{sv}" direction="in"/></method>
+</interface>
+</node>'''
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+node = Gio.DBusNodeInfo.new_for_xml(XML)
+client = []
+
+
+def log(name, entry):
+    with open(root / name, "a", encoding="utf-8") as out:
+        out.write(json.dumps(entry) + "\n")
+
+
+def ask(method, params):
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         method, params, None, 0, -1).unpack()[0]
+
+
+def called(connection, sender, path, interface, method, params, invocation):
+    args = params.unpack()
+    if method == "Activate":
+        log("activated.jsonl", args[0])
+        invocation.return_value(None)
+        return
+    invocation.return_value(GLib.Variant("(u)", (7,)))
+    client[:] = [sender]
+    pid = ask("GetConnectionUnixProcessID", GLib.Variant("(s)", (sender,)))
+    log("notified.jsonl", {"app": args[0], "title": args[3], "body": args[4],
+                           "actions": args[5], "pid": pid})
+
+
+def obey():
+    commands = root / "commands"
+    if commands.exists():
+        for name, *args in json.loads(commands.read_text()):
+            signature = "(uu)" if name == "NotificationClosed" else "(us)"
+            bus.emit_signal(client[0], "/org/freedesktop/Notifications",
+                            "org.freedesktop.Notifications", name,
+                            GLib.Variant(signature, tuple(args)))
+        commands.unlink()
+    return True
+
+
+owned = [("org.freedesktop.Notifications", "/org/freedesktop/Notifications")]
+if sys.argv[2] == "ptyxis":
+    owned.append(("org.gnome.Ptyxis", "/org/gnome/Ptyxis"))
+for index, (name, path) in enumerate(owned):
+    bus.register_object(path, node.interfaces[index], called)
+    ask("RequestName", GLib.Variant("(su)", (name, 0)))
+GLib.timeout_add(10, obey)
+print("ready", flush=True)
+GLib.MainLoop().run()
+"""
+
+# No standard service directories, so nothing installed here can be started by the tests.
+BUS = """<busconfig>
+<type>session</type>
+<listen>unix:dir={root}</listen>
+<servicedir>{root}/services</servicedir>
+<policy context="default">
+<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/>
+</policy>
+</busconfig>
+"""
 
 TOKEN = "gnome-shell/Herdr/4711-3-host_TIME1234567"
+CLICK = [["ActivationToken", 7, TOKEN], ["ActionInvoked", 7, "default"]]
+CLOSED = [["NotificationClosed", 7, 2]]
+
+
+def missing_for_dbus_tests():
+    if not shutil.which("dbus-daemon"):
+        return "dbus-daemon is not installed"
+    try:
+        found = subprocess.run([notifier.SYSTEM_PYTHON, "-c", "from gi.repository import Gio"],
+                               capture_output=True)
+    except OSError:
+        return f"{notifier.SYSTEM_PYTHON} is not there"
+    return f"{notifier.SYSTEM_PYTHON} has no gi" if found.returncode else None
 
 
 def agent(pane_id, status="idle", session="s1", **fields):
@@ -65,40 +133,21 @@ class Case(unittest.TestCase):
         self.addCleanup(self.herdr.close)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.bin = Path(tmp.name)
-        for name, code in (("notify-send", NOTIFY), ("gdbus", GDBUS)):
-            (self.bin / name).write_text(f"#!{sys.executable} -S\n{code}", encoding="utf-8")
-            (self.bin / name).chmod(0o755)
-        self.config = {"click": False, "token": TOKEN, "hold": False, "ptyxis": True}
-        self.configure()
-        # PATH holds only the fakes, so no real notification can ever be shown.
+        self.root = Path(tmp.name)
+        # Never the real session bus: a test that needs one starts its own.
         patcher = mock.patch.dict(os.environ, {
-            **self.herdr.env, "PATH": str(self.bin), "ASYSTENT_HOME": str(self.bin / "state"),
+            **self.herdr.env, "ASYSTENT_HOME": str(self.root / "state"),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.root}/no-bus",
         })
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def configure(self, **changes):
-        self.config.update(changes)
-        (self.bin / "config.json").write_text(json.dumps(self.config))
-
     def lines(self, name):
-        path = self.bin / name
+        path = self.root / name
         if not path.exists():
             return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-                if line.endswith("}") or line.endswith("]")]
-
-    def shown(self):
-        """(title, body) of every notification."""
-        return [tuple(call["args"][-2:]) for call in self.lines("notify.jsonl")]
-
-    def activations(self):
-        return [call[-1] for call in self.lines("gdbus.jsonl")
-                if "org.freedesktop.Application.Activate" in call]
-
-    def focused(self):
-        return [call[2] for call in self.herdr.calls() if call[:2] == ["agent", "focus"]]
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines(True)
+                if line.endswith("\n")]
 
     def until(self, condition):
         deadline = time.monotonic() + 5
@@ -108,90 +157,153 @@ class Case(unittest.TestCase):
             time.sleep(0.01)
 
 
-class ClickTest(Case):
-    def test_focuses_the_session_in_its_current_pane_and_passes_the_token(self):
-        self.herdr.set_agents([agent("w1:p1", session="other"), agent("w2:p7", session="s1")])
-        notifier.on_click("s1", TOKEN)
+@unittest.skipIf(missing_for_dbus_tests(), missing_for_dbus_tests())
+class ChildTest(Case):
+    def desktop(self, ptyxis=True):
+        (self.root / "bus.conf").write_text(BUS.format(root=self.root))
+        (self.root / "services").mkdir()
+        (self.root / "services" / "org.gnome.Ptyxis.service").write_text(
+            "[D-BUS Service]\nName=org.gnome.Ptyxis\n"
+            f"Exec={shutil.which('touch')} {self.root}/ptyxis-started\n")
+        self.bus = self.process(["dbus-daemon", f"--config-file={self.root}/bus.conf",
+                                 "--nofork", "--print-address"])
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
+        server = self.process([notifier.SYSTEM_PYTHON, "-W", "ignore::DeprecationWarning",
+                               "-c", DESKTOP, str(self.root),
+                               "ptyxis" if ptyxis else "none"])
+        self.assertEqual(server.stdout.readline(), "ready\n")
+
+    def process(self, args):
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        return process
+
+    def show(self, *found, session="s1", title="t", body="b"):
+        self.herdr.set_agents(list(found))
+        notifier.show(title, body, session)
+        self.until(lambda: self.lines("notified.jsonl"))
+        self.child = self.lines("notified.jsonl")[0]["pid"]
+
+    def signal(self, *commands):
+        partial = self.root / "commands.tmp"
+        partial.write_text(json.dumps([c for group in commands for c in group]))
+        partial.replace(self.root / "commands")
+
+    def ended(self):
+        self.until(lambda: not alive(self.child))
+
+    def focused(self):
+        return [call[2] for call in self.herdr.calls() if call[:2] == ["agent", "focus"]]
+
+    def test_click_focuses_the_session_in_its_current_pane_and_passes_the_token(self):
+        self.desktop()
+        self.show(agent("w1:p1", session="other"), agent("w2:p7"))
+        self.assertTrue(alive(self.child))
+        self.assertEqual(self.focused(), [])
+        self.signal(CLICK)
+        self.ended()
         self.assertEqual(self.focused(), ["w2:p7"])
-        self.assertEqual(self.lines("gdbus.jsonl")[-1], [
-            "call", "--session", "--dest", "org.gnome.Ptyxis",
-            "--object-path", "/org/gnome/Ptyxis",
-            "--method", "org.freedesktop.Application.Activate",
-            f"{{'activation-token': <'{TOKEN}'>}}"])
+        self.assertEqual(self.lines("activated.jsonl"), [{"activation-token": TOKEN}])
 
-    def test_unsafe_token_is_left_out(self):
-        self.herdr.set_agents([agent("w1:p1")])
-        notifier.on_click("s1", "x'>, 'a': <'y")
-        self.assertEqual(self.activations(), ["{}"])
+    def test_text_arrives_as_text_with_the_action(self):
+        self.desktop()
+        self.show(title="-t \"a\" 'b' <c> & d", body="-x \"a\" <b> & \\n")
+        sent = self.lines("notified.jsonl")[0]
+        self.assertEqual(
+            (sent["app"], sent["title"], sent["body"], sent["actions"]),
+            ("Herdr", "-t \"a\" 'b' <c> & d", "-x \"a\" &lt;b&gt; &amp; \\n",
+             ["default", "Otwórz"]))
 
-    def test_without_ptyxis_only_the_focus_happens(self):
-        self.configure(ptyxis=False)
-        self.herdr.set_agents([agent("w1:p1")])
-        notifier.on_click("s1", TOKEN)
+    def test_click_reported_just_after_the_close_is_followed(self):
+        self.desktop()
+        self.show(agent("w1:p1"))
+        self.signal(CLOSED)
+        time.sleep(0.2)
+        self.signal([["ActionInvoked", 7, "default"]])
+        self.ended()
         self.assertEqual(self.focused(), ["w1:p1"])
-        self.assertEqual(self.activations(), [])
+        self.assertEqual(self.lines("activated.jsonl"), [{}])
+
+    def test_dismissed_notification_or_a_click_on_another_one_does_nothing(self):
+        self.desktop()
+        self.show(agent("w1:p1"))
+        self.signal([["ActionInvoked", 8, "default"], ["NotificationClosed", 8, 2]], CLOSED)
+        self.ended()
+        self.assertEqual(self.herdr.calls(), [])
+        self.assertEqual(self.lines("activated.jsonl"), [])
 
     def test_session_that_is_gone_does_nothing(self):
-        self.herdr.set_agents([agent("w1:p1", session="other")])
-        notifier.on_click("s1", TOKEN)
+        self.desktop()
+        self.show(agent("w1:p1", session="other"))
+        self.signal(CLICK)
+        self.ended()
         self.assertEqual(self.focused(), [])
-        self.assertEqual(self.lines("gdbus.jsonl"), [])
+        self.assertEqual(self.lines("activated.jsonl"), [])
 
     def test_pane_id_stands_for_a_session_without_an_id(self):
-        self.herdr.set_agents([agent("w1:p1", session=None)])
-        notifier.on_click("w1:p1", TOKEN)
+        self.desktop()
+        self.show(agent("w1:p1", session=None), session="w1:p1")
+        self.signal(CLICK)
+        self.ended()
         self.assertEqual(self.focused(), ["w1:p1"])
 
-
-class ShowTest(Case):
-    def show(self, title="t", body="b", session="s1"):
-        """Returns the pid of the process that waits for the click, once it is over."""
-        notifier.show(title, body, session)
-        self.until(lambda: self.lines("notify.jsonl"))
-        waiter = self.lines("notify.jsonl")[0]["waiter"]
-        self.until(lambda: not alive(waiter))
-        return waiter
-
-    def test_returns_at_once_and_a_later_click_is_followed(self):
-        self.configure(click=True, hold=True)
-        self.addCleanup((self.bin / "release").touch)
-        self.herdr.set_agents([agent("w1:p1")])
-        notifier.show("t", "b", "s1")
-        self.until(lambda: self.lines("notify.jsonl"))
-        self.assertEqual(self.focused(), [])
-        (self.bin / "release").touch()
-        self.until(self.activations)
+    def test_without_ptyxis_only_the_focus_happens(self):
+        self.desktop(ptyxis=False)
+        self.show(agent("w1:p1"))
+        self.signal(CLICK)
+        self.ended()
         self.assertEqual(self.focused(), ["w1:p1"])
-        self.assertIn(TOKEN, self.activations()[0])
+        self.assertFalse((self.root / "ptyxis-started").exists())
 
-    def test_text_arrives_as_text(self):
-        self.show("-t \"a\" 'b' <c> & d", "-x \"a\" <b> & \\n")
-        args = self.lines("notify.jsonl")[0]["args"]
-        self.assertEqual(args[:4], ["--app-name", "Herdr", "--action", "default=Otwórz"])
-        self.assertEqual(args[-3:], [
-            "--", "-t \"a\" 'b' <c> & d", "-x \"a\" &lt;b&gt; &amp; \\\\n"])
-
-    def test_no_click_does_nothing(self):
-        self.herdr.set_agents([agent("w1:p1")])
+    def test_ends_when_the_bus_is_gone(self):
+        self.desktop()
         self.show()
-        self.assertEqual(self.herdr.calls(), [])
-        self.assertEqual(self.lines("gdbus.jsonl"), [])
+        self.bus.kill()
+        self.ended()
+
+    def test_ends_when_nothing_happens_for_its_lifetime(self):
+        self.desktop()
+        short = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import notify_child; "
+                 "notify_child.LIFETIME = 1; notify_child.main(sys.argv[1:])")
+        done = subprocess.run([notifier.SYSTEM_PYTHON, "-c", short, SCRIPTS, "s1", "t", "b"],
+                              timeout=5)
+        self.assertEqual(done.returncode, 0)
 
 
 RUN = """
 import sys
 sys.path.insert(0, sys.argv[1])
+import json
 import notifier
+
+
+def show(*args):
+    with open(sys.argv[2], "a", encoding="utf-8") as out:
+        out.write(json.dumps(args) + "\\n")
+
+
+notifier.show, notifier.SYSTEM_PYTHON = show, sys.argv[3]
 notifier.SETTLE, notifier.RETRY = 0.3, 0.1
 sys.exit(notifier.run())
 """
 
 
 class RunTest(Case):
+    def command(self, python=None):
+        # `true` passes the start check for gi, which these tests do not need.
+        return [sys.executable, "-c", RUN, SCRIPTS, str(self.root / "shown.jsonl"),
+                python or shutil.which("true")]
+
+    def shown(self):
+        """(title, body) of every notification."""
+        return [tuple(args[:2]) for args in self.lines("shown.jsonl")]
+
     def start(self, *found):
         self.herdr.set_agents(list(found))
-        process = subprocess.Popen([sys.executable, "-c", RUN, SCRIPTS],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen(self.command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
         self.compared(2)
@@ -215,10 +327,12 @@ class RunTest(Case):
 
     def test_blocked_and_done_are_shown_with_the_name_or_terminal_title(self):
         self.start(agent("w1:p1", "working"), agent("w1:p2", "working", session="s2"),
-                   agent("w1:p3", "working", session="s3", agent="codex"))
+                   agent("w1:p3", "working", session="s3", agent="codex"),
+                   agent("w1:p4", "working", session="s4"))
         self.change(agent("w1:p1", "blocked", name="Faktury"),
                     agent("w1:p2", "done", session="s2", terminal_title_stripped="Testy"),
-                    agent("w1:p3", "done", session="s3", agent="codex"))
+                    agent("w1:p3", "done", session="s3", agent="codex"),
+                    agent("w1:p4", "idle", session="s4"))
         self.until(lambda: len(self.shown()) == 2)
         self.settle()
         self.assertEqual(sorted(self.shown()), [
@@ -269,20 +383,20 @@ class RunTest(Case):
         self.assertFalse(notifier.running())
         first = self.start()
         self.assertTrue(notifier.running())
-        second = subprocess.run([sys.executable, "-c", RUN, SCRIPTS], capture_output=True,
-                                timeout=5)
+        second = subprocess.run(self.command(), capture_output=True, timeout=5)
         self.assertEqual(second.returncode, 0)
         self.assertIsNone(first.poll())
         first.kill()
         first.wait()
         self.assertFalse(notifier.running())
 
-    def test_missing_notify_send(self):
-        (self.bin / "notify-send").unlink()
-        done = subprocess.run([sys.executable, "-c", RUN, SCRIPTS], capture_output=True,
-                              encoding="utf-8", timeout=5)
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual(done.stderr, "error: notify-send not found\n")
+    def test_missing_system_python_or_gi(self):
+        for python in (str(self.root / "no-python"), shutil.which("false")):
+            with self.subTest(python=python):
+                done = subprocess.run(self.command(python), capture_output=True,
+                                      encoding="utf-8", timeout=5)
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual(done.stderr, f"error: {python} with gi (python3-gi) not found\n")
 
 
 if __name__ == "__main__":

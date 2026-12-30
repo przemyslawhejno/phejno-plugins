@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 import fcntl
-import html
 import os
-import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -19,15 +16,15 @@ from herdr_api import Events, HerdrError
 BODIES = {"blocked": "Czeka na Ciebie", "done": "Skończyła turę"}
 SETTLE = 1.0
 RETRY = 15.0
-SAFE_TOKEN = re.compile(r"[\w./:+=@ -]+", re.ASCII)
-TERMINAL = "org.gnome.Ptyxis"
+SYSTEM_PYTHON = "/usr/bin/python3"
+CHILD = Path(__file__).resolve().parent / "notify_child.py"
 
 
 def _session(agent: dict) -> str | None:
     return (agent.get("agent_session") or {}).get("value")
 
 
-def _find(agents: list[dict], key: str) -> dict | None:
+def find(agents: list[dict], key: str) -> dict | None:
     """`key` is a session id, or a pane id for a session that had none yet."""
     return (next((a for a in agents if _session(a) == key), None)
             or next((a for a in agents if a["pane_id"] == key), None))
@@ -35,57 +32,12 @@ def _find(agents: list[dict], key: str) -> dict | None:
 
 def show(title: str, body: str, session_id: str) -> None:
     child = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--wait", session_id, title, body],
+        [SYSTEM_PYTHON, str(CHILD), session_id, title, body],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
     # Reaps the child in a caller that lives on; it outlives a caller that exits.
     threading.Thread(target=child.wait, daemon=True).start()
-
-
-def _wait_for_click(session_id: str, title: str, body: str) -> None:
-    # notify-send expands backslash escapes in the body, and the shell reads it as markup.
-    body = html.escape(body, quote=False).replace("\\", "\\\\")
-    read, write = os.pipe()
-    with os.fdopen(read, encoding="utf-8", errors="replace") as token:
-        try:
-            done = subprocess.run(
-                ["notify-send", "--app-name", "Herdr", "--action", "default=Otwórz",
-                 "--activation-token-fd", str(write), "--", title, body],
-                stdout=subprocess.PIPE, pass_fds=[write],
-            )
-        finally:
-            os.close(write)
-        if done.stdout.strip() == b"default":
-            on_click(session_id, token.read().strip())
-
-
-def on_click(session_id: str, token: str) -> None:
-    found = _find(herdr_api.agents(), session_id)
-    if found:
-        herdr_api.focus(found["pane_id"])
-        _raise_terminal(token)
-
-
-def _gdbus(name: str, path: str, method: str, argument: str) -> str:
-    try:
-        return subprocess.run(
-            ["gdbus", "call", "--session", "--dest", name, "--object-path", path,
-             "--method", method, argument],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=10,
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-
-
-def _raise_terminal(token: str) -> None:
-    # Activating a name nobody owns would start a new, empty terminal.
-    owned = _gdbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
-                   "org.freedesktop.DBus.NameHasOwner", TERMINAL)
-    if "true" not in owned:
-        return
-    data = f"{{'activation-token': <'{token}'>}}" if SAFE_TOKEN.fullmatch(token) else "{}"
-    _gdbus(TERMINAL, "/org/gnome/Ptyxis", "org.freedesktop.Application.Activate", data)
 
 
 class _Watch:
@@ -112,7 +64,7 @@ class _Watch:
 
     def show_due(self, agents: list[dict]) -> None:
         for key, (status, due) in list(self.pending.items()):
-            found = _find(agents, key)
+            found = find(agents, key)
             if not found or found.get("agent_status") != status:
                 del self.pending[key]
             elif time.monotonic() >= due:
@@ -162,9 +114,17 @@ def running() -> bool:
         return False
 
 
+def _child_can_run() -> bool:
+    try:
+        return not subprocess.run([SYSTEM_PYTHON, "-c", "from gi.repository import Gio, GLib"],
+                                  capture_output=True, timeout=30).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def run() -> int:
-    if not shutil.which("notify-send"):
-        print("error: notify-send not found", file=sys.stderr)
+    if not _child_can_run():
+        print(f"error: {SYSTEM_PYTHON} with gi (python3-gi) not found", file=sys.stderr)
         return 1
     store.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(_lock_path(), "a") as lock:
@@ -186,7 +146,4 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--wait"]:
-        _wait_for_click(*sys.argv[2:])
-    else:
-        sys.exit(run())
+    sys.exit(run())
