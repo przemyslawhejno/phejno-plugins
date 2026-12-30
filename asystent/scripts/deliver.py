@@ -9,6 +9,8 @@ import fcntl
 import re
 import time
 import unicodedata
+from contextlib import contextmanager
+from typing import Iterator
 
 import composer
 import herdr_api
@@ -50,6 +52,15 @@ def _one_line(text: str) -> str:
     return "".join(c for c in line if unicodedata.category(c) != "Cf")
 
 
+@contextmanager
+def typing_lock(session_id: str) -> Iterator[None]:
+    """One typist per session, however many assignments share it."""
+    name = re.sub(r"[^\w-]", "_", session_id)
+    with open(store.state_dir() / f"typing-{name}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def flush(aid: str) -> str:
     """Delivers the oldest queued message, if the session can take it now.
 
@@ -68,28 +79,35 @@ def flush(aid: str) -> str:
             held, found = _locate(assignment)
             if held:
                 return held
-            session_id = found["agent_session"]["value"]
-        # one typist per session, however many assignments share it
-        name = re.sub(r"[^\w-]", "_", session_id)
-        with open(store.state_dir() / f"typing-{name}.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            session_id = herdr_api.session_id(found)
+        with typing_lock(session_id):
             return _deliver(aid, session_id)
     except herdr_api.HerdrError:
         return "held:unknown"
 
 
-def flush_all() -> dict[str, str]:
+def flush_all(before_each=lambda: None) -> dict[str, str]:
     results = {}
     for aid, assignment in store.load()["assignments"].items():
-        if _next(assignment) is not None:
+        message = _next(assignment)
+        if message is None:
+            continue
+        before_each()
+        try:
             results[aid] = flush(aid)
+        except Exception as error:  # one broken delivery must not stop the others
+            results[aid] = "held:unknown"
+            store.add_event(
+                aid, "undelivered",
+                f"message {message['n']} ({message['kind']}) could not be delivered: "
+                f"{type(error).__name__}: {error}", key=f"undelivered:{aid}:{message['n']}")
     return results
 
 
-def overdue(now: float) -> list[dict]:
+def overdue(now: float, reg: dict | None = None) -> list[dict]:
     """Messages not typed, or typed and not acknowledged, for over 15 minutes."""
     late = []
-    for aid, assignment in store.load()["assignments"].items():
+    for aid, assignment in (reg or store.load())["assignments"].items():
         if assignment["state"] == "closed":
             continue
         for message in assignment["messages"]:
@@ -169,7 +187,7 @@ def _locate(assignment: dict) -> tuple[str, dict]:
     if found is None:
         occupied = any(a.get("pane_id") == assignment["pane_id"] for a in agents)
         return "held:changed" if occupied else "held:gone", {}
-    if not (assignment["session_id"] or (found.get("agent_session") or {}).get("value")):
+    if not (assignment["session_id"] or herdr_api.session_id(found)):
         return "held:gone", {}
     return "", found
 

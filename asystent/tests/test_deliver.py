@@ -7,23 +7,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import SCRIPTS, FakeHerdr
+from helpers import SCRIPTS, FakeHerdr, composer_screen as screen
 
 import deliver
 import herdr_api
 import store
 
 RULE = "─" * 60
-NBSP = "\u00a0"
-
-
-def screen(typed: str = "") -> str:
-    """A composer holding `typed`, wrapped as the terminal wraps it."""
-    chunks = [typed[i:i + 50] for i in range(0, len(typed), 50)] or [""]
-    rows = [f"❯{NBSP}{chunks[0]}", *(f"  {chunk}" for chunk in chunks[1:])]
-    return "\n".join([RULE, *rows, RULE, "  ⏵⏵ auto mode on"]) + "\n"
-
-
 EMPTY = screen()
 DRAFT = screen("mój szkic")
 DIALOG = "\n".join([RULE, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]) + "\n"

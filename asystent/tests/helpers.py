@@ -1,18 +1,31 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 )
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
+
+
+def composer_screen(typed: str = "") -> str:
+    """A composer holding `typed`, wrapped as the terminal wraps it."""
+    rule = "─" * 60
+    chunks = [typed[i:i + 50] for i in range(0, len(typed), 50)] or [""]
+    rows = [f"❯\u00a0{chunks[0]}", *(f"  {chunk}" for chunk in chunks[1:])]
+    return "\n".join([rule, *rows, rule, "  ⏵⏵ auto mode on"]) + "\n"
+
 
 STUB = r'''
 import fcntl, json, os, sys
@@ -45,6 +58,29 @@ with open(root / "lock", "w") as lock:
             if args[2] in (agent.get("pane_id"), agent.get("name")):
                 finish({"agent": agent})
         finish(error="agent_not_found")
+    if args[:2] == ["workspace", "list"]:
+        finish({"workspaces": state.get("workspaces", [])})
+    if args[:2] in (["workspace", "create"], ["tab", "create"]):
+        n = state["made"] = state.get("made", 0) + 1
+        pane = {"pane_id": f"w9:p{n}", "tab_id": f"w9:t{n}", "cwd": args[args.index("--cwd") + 1]}
+        state.setdefault("panes", {})[pane["pane_id"]] = pane
+        (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        finish({"tab": {"tab_id": pane["tab_id"]}, "root_pane": pane})
+    if args[:2] == ["pane", "get"]:
+        pane = state.get("panes", {}).get(args[2])
+        if pane is None:
+            finish(error="pane_not_found")
+        for agent in state["agents"]:
+            if agent.get("pane_id") == args[2]:
+                pane = {**pane, "agent": agent.get("agent")}
+        finish({"pane": pane})
+    if args[:2] == ["agent", "start"]:
+        agent = {"agent": args[args.index("--kind") + 1], "name": args[2],
+                 "pane_id": args[args.index("--pane") + 1], "agent_status": "idle",
+                 "focused": False, "agent_session": {"value": f"session-{args[2]}"}}
+        state["agents"].append(agent)
+        (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        finish({"agent": agent})
     if args[:2] == ["pane", "read"]:
         frames = state["screens"].get(args[2])
         if frames is None:
@@ -54,6 +90,9 @@ with open(root / "lock", "w") as lock:
         finish(text=text)
     finish()
 '''
+
+
+_IN_PROCESS = threading.Lock()
 
 
 class FakeHerdr:
@@ -68,7 +107,7 @@ class FakeHerdr:
         binary = self.root / "herdr"
         binary.write_text(f"#!{sys.executable} -S\n{STUB}", encoding="utf-8")
         binary.chmod(0o755)
-        self._write({"agents": [], "screens": {}, "replies": []})
+        self.reset()
         self.socket_path = str(self.root / "herdr.sock")
         self.env = {"HERDR_BIN_PATH": str(binary), "HERDR_SOCKET_PATH": self.socket_path}
         self.subscriptions = []
@@ -100,8 +139,39 @@ class FakeHerdr:
         state[key] = value
         self._write(state)
 
+    def reset(self):
+        """No agents, screens, panes or canned answers; the call log stays."""
+        self._write({"agents": [], "screens": {}, "replies": []})
+
+    def run(self, command, **_):
+        """`subprocess.run` for the stub without the process: the same script, in here."""
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with _IN_PROCESS, mock.patch.object(sys, "argv", command), \
+                redirect_stdout(out), redirect_stderr(err):
+            try:
+                exec(compile(STUB, command[0], "exec"), {"__file__": command[0]})
+            except SystemExit as stop:
+                code = stop.code
+        return subprocess.CompletedProcess(command, code, out.getvalue(), err.getvalue())
+
     def set_agents(self, agents):
         self._set("agents", agents)
+
+    def set_workspaces(self, workspaces):
+        self._set("workspaces", workspaces)
+
+    def set_pane(self, pane_id, **fields):
+        """Change what `pane get` shows, or add a pane; None drops a field, no fields the pane."""
+        panes = self._read().get("panes", {})
+        if fields:
+            pane = {**panes.get(pane_id, {"pane_id": pane_id}), **fields}
+            panes[pane_id] = {k: v for k, v in pane.items() if v is not None}
+        else:
+            del panes[pane_id]
+        self._set("panes", panes)
+
+    def reset_panes(self):
+        self._set("panes", {})
 
     def set_screen(self, pane_id, *frames):
         """Each read takes the next frame; the last one stays."""
@@ -111,6 +181,9 @@ class FakeHerdr:
         """Answer calls starting with `prefix`; the latest matching answer wins."""
         reply = {"prefix": list(prefix), "result": result, "error": error, "text": text}
         self._set("replies", self._read()["replies"] + [reply])
+
+    def forget_replies(self):
+        self._set("replies", [])
 
     def calls(self):
         log = self.root / "calls.jsonl"

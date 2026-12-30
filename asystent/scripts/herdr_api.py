@@ -96,13 +96,18 @@ def prompt(target: str, text: str, working: bool) -> str:
     return "started"
 
 
+def session_id(agent: dict) -> str | None:
+    """The Claude session id herdr shows for this agent."""
+    return (agent.get("agent_session") or {}).get("value")
+
+
 def resolve(assignment: dict, agents: list[dict]) -> dict | None:
     """The live agent that is this assignment's session; a pane id alone never proves it."""
-    session_id = assignment.get("session_id")
+    wanted = assignment.get("session_id")
     name = assignment.get("agent")
     for found in agents:
-        if session_id:
-            if (found.get("agent_session") or {}).get("value") == session_id:
+        if wanted:
+            if session_id(found) == wanted:
                 return found
         elif name and found.get("name") == name and found.get("pane_id") == assignment.get("pane_id"):
             return found
@@ -128,14 +133,18 @@ def label(pane_id: str, task: str | None, stage: str | None) -> None:
     call("pane", "report-metadata", pane_id, "--source", "asystent", *tokens)
 
 
+def socket_path() -> str:
+    return os.environ.get("HERDR_SOCKET_PATH") or str(
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "herdr" / "herdr.sock"
+    )
+
+
 class Events:
     """Subscription on the herdr socket; it is in place once the constructor returns."""
 
     def __init__(self, pane_ids: list[str]):
-        path = os.environ.get("HERDR_SOCKET_PATH") or str(
-            Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-            / "herdr" / "herdr.sock"
-        )
+        path = socket_path()
         panes = list(dict.fromkeys(pane_ids))
         while True:
             try:

@@ -84,11 +84,17 @@ class ComposerTest(unittest.TestCase):
                 self.assert_composer(ansi, "unknown", None)
 
 
+def bare(ansi: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", ansi)
+
+
 class DialogTest(unittest.TestCase):
     def setUp(self) -> None:
         self.question = fixture("question-single.ansi")
-        # The capture splits words with colour codes; edits need them gone.
-        self.plain = re.sub(r"\x1b\[[0-9;]*m", "", self.question)
+        # The capture splits words with colour codes; edits need them gone. Without colour
+        # a description cannot be told from a wrapped label, so those lines go as well.
+        self.plain = "".join(line for line in bare(self.question).splitlines(keepends=True)
+                             if not line.startswith("       Trasa"))
 
     def edited(self, ansi: str, old: str, new: str) -> str:
         self.assertIn(old, ansi)
@@ -107,17 +113,49 @@ class DialogTest(unittest.TestCase):
             "header": "Wydruk",
             "question": "Czy trasa ukryta ma być na wydruku?",
             "options": [
-                {"key": "1", "label": "Tak, linią przerywaną (Recommended)"},
-                {"key": "2", "label": "Nie"},
+                {"key": "1", "label": "Tak, linią przerywaną (Recommended)",
+                 "description": "Trasa ukryta pojawi się na wydruku jako linia przerywana."},
+                {"key": "2", "label": "Nie",
+                 "description": "Trasa ukryta nie będzie widoczna na wydruku."},
             ],
         })
+
+    def test_wrapped_labels_and_descriptions_are_whole(self) -> None:
+        ansi = self.edited(self.question, "(Recommended)\x1b[0m",
+                           "(Recommended)\x1b[0m\n       \x1b[38;2;177;185;249mna kartce\x1b[0m")
+        ansi = self.edited(ansi, "2. \x1b[0mNie", "2. \x1b[0mNie\n       i nigdzie indziej")
+        ansi = self.edited(ansi, "widoczna na wydruku.",
+                           "widoczna na wydruku.\n       Usuwa też stare dane.")
+        first, second = composer.parse_dialog(ansi)["options"]
+        self.assertEqual(first["label"], "Tak, linią przerywaną (Recommended) na kartce")
+        self.assertEqual((second["label"], second["description"]), (
+            "Nie i nigdzie indziej",
+            "Trasa ukryta nie będzie widoczna na wydruku. Usuwa też stare dane."))
+
+    def test_a_line_that_belongs_to_no_option_makes_it_other(self) -> None:
+        under_nie = "widoczna na wydruku.\x1b[0m"
+        grey = "\x1b[38;2;168;168;168m"
+        cases = {
+            "another column": (under_nie, f"{under_nie}\n   {grey}obok\x1b[0m"),
+            "another colour": (under_nie, f"{under_nie}\n       \x1b[31mobok\x1b[0m"),
+            "label colour after the description": (under_nie, f"{under_nie}\n       obok"),
+            # marked, its label has its own colour, so the line reads as a description
+            "under the free-text option": (
+                "3. Type something else\x1b[0m",
+                f"3. \x1b[38;2;177;185;249mType something else\x1b[0m\n       {grey}obok\x1b[0m"),
+        }
+        for name, (old, new) in cases.items():
+            with self.subTest(name):
+                self.assert_other(self.edited(self.question, old, new))
+        with self.subTest("no colour to tell them apart"):
+            self.assert_other(bare(self.question))
 
     def test_multi_select_and_two_questions_are_other(self) -> None:
         multi = fixture("question-multi.ansi")
         cases = {
             "multi-select": multi,
             "checkboxes under a single-select footer": self.edited(
-                re.sub(r"\x1b\[[0-9;]*m", "", multi), "space to toggle", "enter to select"),
+                self.edited(self.plain, "1. Tak", "1. [ ] Tak"), "2. Nie", "2. [ ] Nie"),
             "two questions": fixture("question-two.ansi"),
         }
         for name, ansi in cases.items():
@@ -138,8 +176,10 @@ class DialogTest(unittest.TestCase):
             self.assertIn("touch /tmp/", dialog["question"])
 
     def test_doubtful_question_is_other(self) -> None:
+        self.assertEqual(composer.parse_dialog(self.plain)["kind"], "question")
         cases = {
             "no enter to select": ("enter to select", "space to toggle"),
+            "another footer with those words": ("esc to cancel", "tab to amend"),
             "not an Ask": ("Ask · Wydruk", "Wydruk"),
             "numbering restarts": ("  Czy trasa", "  1. Czy trasa"),
             "no numbered options": (". ", ") "),
@@ -159,8 +199,8 @@ class DialogTest(unittest.TestCase):
 
         moved = self.edited(self.edited(self.plain, "❯ 1.", "  1."), "  2. Nie", "❯ 2. Nie")
         changed = self.edited(self.plain, "2. Nie", "2. Nigdy")
-        self.assertEqual(fingerprint(moved), fingerprint(self.question))
-        self.assertNotEqual(fingerprint(changed), fingerprint(self.question))
+        self.assertEqual(fingerprint(moved), fingerprint(self.plain))
+        self.assertNotEqual(fingerprint(changed), fingerprint(self.plain))
 
 
 if __name__ == "__main__":
