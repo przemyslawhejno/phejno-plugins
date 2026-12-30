@@ -37,3 +37,7 @@ Ruling (superseded in round 2): Claude Code's own cross-session `SendMessage` is
 Findings: 1 Critical, 5 Important; none changes the architecture. N1-N4 and N6 applied as proposed. N5 resolved by dropping the `SendMessage` fallback: with N4 held messages are retried every 15 s, and a second channel could deliver twice. This is the decision in force.
 Round limit of 2 reached; the round 2 fixes themselves were not reviewed again.
 Waiting for the owner's approval of the plan.
+
+## 2026-12-30 gate
+Approved by the user: "implementuj kompleksowo". Mode: gated. Covers local work on branch `asystent` and the end-to-end check with haiku sessions. Not covered, asked at the finish: installing, herdr config, merge to master, push.
+Suite time: 3.5s, 174+ tests (measured, tech-lead 2.98s median + status-report 0.51s; ratchet 1.11s in standards.md, measured before status-report and on another machine load)
