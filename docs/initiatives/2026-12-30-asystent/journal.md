@@ -1,0 +1,23 @@
+# Asystent: journal
+
+## 2026-12-30 start
+Request: one assistant session that delegates to and coordinates other Claude sessions in herdr, each using tech-lead, so the owner stops switching between sessions; use herdr plugins where they help.
+Ruling: approach A (own `asystent` plugin in phejno-plugins over herdr and tech-lead, reusing marketplace plugins) — proposed with B (tsk) and C (herdr-board); the owner answered by starting `/tech-lead:run`, read as acceptance of the recommendation. Lead's reading, until the owner confirms it with the spec.
+Mode: gated (no `--auto`).
+
+## 2026-12-30 prior art and spikes
+Ruling: namedrop as `pattern`, not a dependency — hooks and permission rules in every session, one reply per delivery, can type into a pane whose prompt box it cannot find; report: research/namedrop.md. Transport: watched inbox file (session to assistant) and `herdr agent prompt` behind our own draft guard (assistant to session).
+Spike: `events.subscribe` with `pane.agent_status_changed` for w1:p1-p6 accepted (`subscription_started`); no event arrived within 4 s, so delivery itself is not yet proven.
+Spike: Claude Code prompt suggestions render dim (`ESC[2m`) in w1:p2 and w1:p6; the look of a real typed draft is not yet checked.
+
+Owner decision 2026-12-30, on release authority (asked with three options): "skłaniam sie ku 3 - chce ustalic wymagania a jak zatwierdzimy to do samego wydania kontroluje asystent". Lead's reading: requirements are approved together; after that no gate before release, including plan approval. Exceptions in spec R19c are the lead's proposal, to be confirmed with the spec.
+
+Ruling: no marketplace viewer in the first version — herdr's sidebar with pane metadata covers the need; report: research/viewers.md. Patterns taken from tsk and firstmate: research/coordinator-patterns.md.
+Spec drafted; builder check dispatched.
+
+## 2026-12-30 builder check
+Five questions. Answered by the owner's release decision: who passes tech-lead's gates (autopilot after approved requirements). Settled by the lead as proposals for the spec approval: relayed approvals (R6, R6a), dialogs (R8, R8a), permission rules (R10), sessions never adopted (R5).
+Owner replied "ok" to the summary of R19-R19e and its exceptions; the spec as a whole is not approved yet.
+
+## 2026-12-30 spec approved
+Owner: "zatwierdzam specyfikację, przygotuj plan". Covers the four proposals named in the message: dialogs (R8), relayed approvals (R6, R6a), adoption only of named sessions (R5), limit of 5 (R16). The plan still needs its own approval before code.
