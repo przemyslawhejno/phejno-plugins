@@ -35,6 +35,13 @@ class CallTest(FakeCase):
             herdr_api.agents()
         self.assertEqual(raised.exception.code, "server_unavailable")
 
+    def test_output_that_is_not_json(self):
+        self.herdr.respond("agent", "list", text="update available\nrun herdr update\n")
+        with self.assertRaises(HerdrError) as raised:
+            herdr_api.agents()
+        self.assertEqual(raised.exception.code, "failed")
+        self.assertEqual(str(raised.exception), "failed: update available")
+
     def test_missing_binary(self):
         os.environ["HERDR_BIN_PATH"] = str(self.herdr.root / "absent")
         with self.assertRaises(HerdrError) as raised:
@@ -153,6 +160,25 @@ class EventsTest(FakeCase):
             received = events.next(1)
             self.assertEqual(received["event"], name)
             self.assertEqual(received["data"]["pane_id"], data.get("pane_id", "w1:p2"))
+
+    def test_unusable_lines_are_skipped(self):
+        events = Events([])
+        self.addCleanup(events.close)
+        for line in (b"not json", b"\xff", b"[1]", b'{"id":"s","result":{}}'):
+            self.herdr.push_line(line)
+        self.assertIsNone(events.next(0.05))
+        self.herdr.push_line(b"junk")
+        self.herdr.push_event({"event": "pane_focused", "data": {"pane_id": "w1:p1"}})
+        self.assertEqual(events.next(1)["event"], "pane.focused")
+
+    def test_default_socket_follows_xdg_config_home(self):
+        (self.herdr.root / "herdr").unlink()
+        (self.herdr.root / "herdr").mkdir()
+        (self.herdr.root / "herdr" / "herdr.sock").symlink_to(self.herdr.socket_path)
+        del os.environ["HERDR_SOCKET_PATH"]
+        os.environ["XDG_CONFIG_HOME"] = str(self.herdr.root)
+        Events([]).close()
+        self.assertEqual(len(self.herdr.subscriptions), 1)
 
     def test_missing_panes_are_dropped(self):
         self.herdr.missing_panes = {"w9:p1", "w9:p10"}

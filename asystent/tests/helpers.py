@@ -37,7 +37,7 @@ with open(root / "lock", "w") as lock:
     state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     for reply in reversed(state["replies"]):
         if args[: len(reply["prefix"])] == reply["prefix"]:
-            finish(reply["result"], reply["error"])
+            finish(reply["result"], reply["error"], reply["text"])
     if args[:2] == ["agent", "list"]:
         finish({"agents": state["agents"]})
     if args[:2] == ["agent", "get"]:
@@ -107,9 +107,9 @@ class FakeHerdr:
         """Each read takes the next frame; the last one stays."""
         self._set("screens", {**self._read()["screens"], pane_id: list(frames)})
 
-    def respond(self, *prefix, result=None, error=None):
+    def respond(self, *prefix, result=None, error=None, text=""):
         """Answer calls starting with `prefix`; the latest matching answer wins."""
-        reply = {"prefix": list(prefix), "result": result, "error": error}
+        reply = {"prefix": list(prefix), "result": result, "error": error, "text": text}
         self._set("replies", self._read()["replies"] + [reply])
 
     def calls(self):
@@ -146,11 +146,14 @@ class FakeHerdr:
 
     def push_event(self, event):
         """Send to every subscriber, waiting for the first one to arrive."""
+        self.push_line(json.dumps(event, ensure_ascii=False).encode())
+
+    def push_line(self, line):
         with self._joined:
             if not self._joined.wait_for(lambda: self._clients, timeout=5):
                 raise AssertionError("nobody subscribed")
             for client in self._clients:
-                client.sendall(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                client.sendall(line + b"\n")
 
     def close_events(self):
         with self._joined:

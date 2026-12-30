@@ -17,6 +17,15 @@ class HerdrError(Exception):
         self.code = code
 
 
+def _parse(line: str | bytes) -> dict:
+    """The JSON object in `line`, or an empty one when there is none."""
+    try:
+        parsed = json.loads(line)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _from_reply(reply: str) -> HerdrError:
     try:
         error = json.loads(reply)["error"]
@@ -43,7 +52,12 @@ def _run(args: tuple[str, ...], timeout: float) -> str:
 
 def call(*args: str, timeout: float = 10) -> dict:
     out = _run(args, timeout)
-    return json.loads(out)["result"] if out.strip() else {}
+    if not out.strip():
+        return {}
+    reply = _parse(out)
+    if "result" not in reply:
+        raise HerdrError("failed", out.strip().splitlines()[0])
+    return reply["result"]
 
 
 def agents() -> list[dict]:
@@ -116,7 +130,8 @@ class Events:
 
     def __init__(self, pane_ids: list[str]):
         path = os.environ.get("HERDR_SOCKET_PATH") or str(
-            Path.home() / ".config" / "herdr" / "herdr.sock"
+            Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            / "herdr" / "herdr.sock"
         )
         panes = list(dict.fromkeys(pane_ids))
         while True:
@@ -148,7 +163,7 @@ class Events:
             raise HerdrError("events_closed", str(exc)) from None
         if reply is None:
             raise HerdrError("events_closed", "no answer to the subscription")
-        if "result" not in json.loads(reply):
+        if "result" not in _parse(reply):
             raise _from_reply(reply.decode("utf-8", "replace"))
 
     def _line(self, deadline: float) -> bytes | None:
@@ -167,10 +182,14 @@ class Events:
         return line
 
     def next(self, timeout: float) -> dict | None:
-        line = self._line(time.monotonic() + timeout)
-        if line is None:
-            return None
-        event = json.loads(line)
+        deadline = time.monotonic() + timeout
+        while True:
+            line = self._line(deadline)
+            if line is None:
+                return None
+            event = _parse(line)
+            if isinstance(event.get("event"), str):
+                break
         # herdr mixes `pane.agent_status_changed` with `pane_created`, and nests some ids.
         event["event"] = re.sub(r"^pane_", "pane.", event["event"])
         data = event.get("data", {})
