@@ -1,0 +1,11 @@
+● Wybieram kolor.
+
+[0m[38;2;177;185;249m────────────────────────────────────────────────────────────[0m
+[0m[38;2;177;185;249m  Ask · Kolor[0m
+  Kolor?
+[0m[38;2;177;185;249m  ❯ 1. Czerwony[0m
+[0m[38;2;168;168;168m       Wybierz kolor czerwony.[0m
+    2. Niebieski
+[0m[38;2;168;168;168m       Wybierz kolor niebieski.[0m
+    3. Type something else
+[0m[38;2;168;168;168m  ↑/↓ to navigate · enter to select · esc to cancel[0m
