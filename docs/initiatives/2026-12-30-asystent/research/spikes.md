@@ -31,3 +31,13 @@ Caution: a herdr server started from a Claude session passes `CLAUDE_CODE_*` to 
 | herdr notifications on Linux | Source of v0.9.5, `src/platform/linux.rs`: `notify-send --app-name Herdr -- <title> <body>`, no action; the target is dropped. GNOME reports the `actions` capability; notify-send 0.8.8 has `--action` and `--activation-token-fd`. The click itself was not tried |
 
 Not checked: a wake arriving in the middle of a turn; `StopFailure`; edit and plan-approval prompts.
+
+## During wave 1
+
+| Question | Result |
+|---|---|
+| Event names on the socket | `pane.agent_status_changed` with a dot; `pane_created`, `pane_focused`, `pane_closed` with an underscore |
+| Subscribing with a pane that is gone | The whole request fails with `pane_not_found` |
+| `report-metadata` | The pane id must come before the options; `--help` shows it last |
+| `pane.focused` | Arrives on a focus change, so held messages can be retried on it |
+| Prompt text starting with `-` | Accepted as the positional argument; a preceding `--` is rejected |
