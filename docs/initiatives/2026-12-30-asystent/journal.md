@@ -53,3 +53,15 @@ Ruling: E — tests of Tasks 1 and 2 add `../scripts` to `sys.path` themselves �
 Ruling: no hygiene inventory in wave 1 — every file is new in a new directory, nothing to duplicate — cheap.
 Ruling: version 0.1.0 answers only single-choice, single-question dialogs; for the others the owner opens the tab — other keys and a submit step would be needed, and delegated sessions are told to report questions instead of opening dialogs — cost: some tab switches in adopted sessions.
 Task 3: review clean (minors only). Ruling: fix its two robustness minors now (non-JSON input, XDG_CONFIG_HOME) — the waiter of Task 6 depends on HerdrError being the only failure.
+
+## 2026-12-31 wave 2
+Tasks done: 4, 5, 13
+Timing: Task 4 16.6s, Task 5 1.9s, Task 13 24.8s, checks 69.1s
+Attempt: Task 13 sonnet/medium failed, cause plan, notify-send actions are denied by Ubuntu's AppArmor profile for that binary
+Task 13: Ruling: the notification child uses PyGObject (Gio) from the system python instead of notify-send — part of Ubuntu's desktop, one small file; changing AppArmor would alter system security, a hand-written D-Bus client is more code — cost: one exception to "stdlib only", limited to that child, no notifications where python3-gi is missing.
+Task 13: Ruling: `idle` after a turn is not notified, only `done` and `blocked` — `idle` means the owner has seen it — cost: no notice when the tab is selected but the terminal window is behind others.
+Ruling: commit trailers may name the model that did the work — more accurate than a fixed name — free.
+Ruling: new command `show <aid>` in Task 8 prints one assignment in full (approvals, questions, notes, messages); the digest points to it — `table` has no room for full texts — small addition.
+Ruling: the working-session count lives in view.py as a public function, used by Task 7 — one rule in one place — cheap.
+Task 4: Ruling: a second brief under the same approval of the same assignment is allowed — the approval covers the assignment's requirements (R20) — cost: none seen.
+Lens yield: security 3 Critical/Important, 7 Minor
