@@ -125,17 +125,20 @@ class DoorbellTest(DeliverCase):
             f"[asystent A1/2] Read {message['path']}. Owner's approval, relayed by the assistant: "
             f'"Wydawaj." ({self.date()}, covers: wydanie).')
 
-    def test_the_approval_stays_on_one_line_and_is_cut_above_300_characters(self):
-        words = "tak\r\nrób\n\nto\u2028\x03\tteraz " + "x" * 1000
-        line, _ = self.build("approval", words=words, covers="a\nb")
-        quote = line.split('"')[1]
-        self.assertEqual(quote, ("tak rób to teraz " + "x" * 1000)[:299] + "…")
-        self.assertIn("covers: a b).", line)
+    def test_the_typed_approval_is_one_line_of_visible_characters_inside_its_quotes(self):
+        words = 'tak\r\nrób\n\nto\u2028\x03\tte\u200braz "już"\u202e'
+        line, _ = self.build("approval", words=words, covers='a\n"b\u2066"')
+        self.assertTrue(line.endswith(
+            f""": "tak rób to teraz 'już'" ({self.date()}, covers: a 'b')."""), line)
         self.assertEqual(line.splitlines(), [line])
+
+    def test_a_quote_above_300_characters_is_cut_and_says_so(self):
+        line, _ = self.build("approval", words="x" * 301)
+        self.assertIn(f'"{"x" * 299}…" (cut, full words in the file) ({self.date()}, covers: ', line)
 
     def test_a_quote_of_300_characters_is_whole(self):
         line, _ = self.build("approval", words="y" * 300)
-        self.assertEqual(line.split('"')[1], "y" * 300)
+        self.assertIn(f'"{"y" * 300}" ({self.date()}, covers: ', line)
 
     def test_a_message_without_its_approval_copy_is_never_typed(self):
         aid = self.new()
@@ -155,7 +158,7 @@ class FlushTest(DeliverCase):
                                          "--until", "working", "--until", "blocked",
                                          "--timeout", "8000"]])
         reads = [c for c in self.herdr.calls() if c[:2] == ["pane", "read"]]
-        self.assertEqual((len(reads), self.pauses), (2, [0.3]))
+        self.assertEqual((len(reads), self.pauses), (3, [0.3]))
         self.assertEqual(self.states(), ["sent"])
 
     def test_a_working_session_queues_the_text_itself(self):
@@ -206,6 +209,70 @@ class FlushTest(DeliverCase):
         self.herdr.set_screen("w1:p1", EMPTY, DRAFT)
         self.assertEqual(deliver.flush(self.queued()), "held:draft")
         self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
+
+    def test_the_last_check_follows_the_claim_and_precedes_the_typing(self):
+        states, read = [], herdr_api.screen
+
+        def screen_read(pane_id):
+            states.extend(self.states())
+            return read(pane_id)
+
+        aid = self.queued()
+        with mock.patch.object(herdr_api, "screen", screen_read):
+            self.assertEqual(deliver.flush(aid), "sent")
+        self.assertEqual(states, ["queued", "queued", "sending"])
+        self.assertEqual([c[:2] for c in self.herdr.calls()[-3:]],
+                         [["agent", "list"], ["pane", "read"], ["agent", "prompt"]])
+
+    def during_the_pause(self, change):
+        return mock.patch.object(deliver, "sleep", lambda _: change())
+
+    def test_a_change_before_typing_puts_the_message_back(self):
+        def agents(*found):
+            return lambda: self.herdr.set_agents(list(found))
+
+        cases = {
+            "focused": ("focused", agents(agent(focused=True))),
+            "another session": ("changed", agents(agent(session="s2"))),
+            "moved": ("changed", agents(agent(pane_id="w2:p9"))),
+            "gone": ("gone", agents()),
+            "blocked": ("blocked", agents(agent(status="blocked"))),
+            "draft": ("draft", lambda: self.herdr.set_screen("w1:p1", EMPTY, DRAFT)),
+            # last: the error stays in force once set
+            "herdr fails": ("unknown", lambda: self.herdr.respond(
+                "agent", "list", error="server_unavailable")),
+        }
+        aid = self.queued()
+        for case, (reason, change) in cases.items():
+            with self.subTest(case=case):
+                self.herdr.set_agents([agent()])
+                self.herdr.set_screen("w1:p1", EMPTY)
+                store.update(lambda reg: reg["assignments"][aid].update(pane_id="w1:p1"))
+                with self.during_the_pause(change):
+                    self.assertEqual(deliver.flush(aid), f"held:{reason}")
+                self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
+
+    def test_the_typing_follows_the_latest_status(self):
+        aid = self.queued()
+        with self.during_the_pause(lambda: self.herdr.set_agents([agent(status="working")])):
+            self.assertEqual(deliver.flush(aid), "sent")
+        self.assertEqual(self.typed(), [["agent", "prompt", "w1:p1", self.line()]])
+
+    def test_a_session_rebound_while_waiting_for_the_lock(self):
+        aid = self.queued()
+        rebind = lambda *_: store.update(
+            lambda reg: reg["assignments"][aid].update(session_id="s2"))
+        with mock.patch.object(deliver, "fcntl", mock.Mock(flock=rebind)):
+            self.assertEqual(deliver.flush(aid), "held:changed")
+        self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
+
+    def test_a_message_taken_back_is_neither_typed_nor_overdue(self):
+        aid = self.queued()
+        store.add_message(aid, "message", "druga")
+        store.drop_message(aid, 1)
+        self.assertEqual(deliver.flush(aid), "sent")
+        self.assertEqual([c[3] for c in self.typed()], [self.line(n=2)])
+        self.assertEqual([m["n"] for m in deliver.overdue(self.clock + 3600)], [2])
 
     def test_a_moved_session_is_followed(self):
         self.herdr.set_agents([agent(session="s2"), agent(pane_id="w2:p9", name=None)])
@@ -278,23 +345,43 @@ class FlushTest(DeliverCase):
         aid = self.queued()
         self.assertEqual(deliver.flush(aid), "sent")
         store.close_assignment(aid)
-        store.add_message(aid, "message", "po zamknięciu")
         self.assertEqual(deliver.flush(aid), "nothing")
         self.assertEqual(deliver.flush_all(), {})
         self.assertEqual(deliver.overdue(self.clock + 3600), [])
         self.assertEqual(len(self.typed()), 1)
 
-    def test_two_processes_type_once(self):
-        aid = self.queued()
+    def test_a_message_put_back_after_the_close_is_never_typed(self):
+        aid, read = self.queued(), herdr_api.screen
+
+        def screen_read(pane_id):
+            if self.states() != ["sending"]:
+                return read(pane_id)
+            store.close_assignment(aid)
+            return DRAFT
+
+        with mock.patch.object(herdr_api, "screen", screen_read):
+            self.assertEqual(deliver.flush(aid), "held:draft")
+        self.assertEqual(deliver.flush(aid), "nothing")
+        self.assertEqual(deliver.overdue(self.clock + 3600), [])
+        self.assertEqual(self.typed(), [])
+
+    def flush_at_once(self, *aids) -> list:
+        """One process per assignment id, their composer checks overlapping."""
         flush = ("import sys, time; sys.path.insert(0, sys.argv[1]); import deliver; "
                  "deliver.sleep = lambda _: time.sleep(0.5); print(deliver.flush(sys.argv[2]))")
         running = [subprocess.Popen([sys.executable, "-c", flush, SCRIPTS, aid],
-                                    stdout=subprocess.PIPE, encoding="utf-8") for _ in range(2)]
-        results = sorted(process.communicate(timeout=30)[0].strip() for process in running)
-        self.assertEqual(results, ["nothing", "sent"])
+                                    stdout=subprocess.PIPE, encoding="utf-8") for aid in aids]
+        return sorted(process.communicate(timeout=30)[0].strip() for process in running)
+
+    def test_two_processes_type_once(self):
+        aid = self.queued()
+        self.assertEqual(self.flush_at_once(aid, aid), ["nothing", "sent"])
         self.assertEqual(len(self.typed()), 1)
-        # the second one waited: it never looked at the pane
-        self.assertEqual(len([c for c in self.herdr.calls() if c[:2] == ["pane", "read"]]), 2)
+
+    def test_two_assignments_of_one_session_take_turns(self):
+        self.assertEqual(self.flush_at_once(self.queued(), self.queued()), ["sent", "sent"])
+        steps = [c[1] for c in self.herdr.calls() if c[1] in ("read", "prompt")]
+        self.assertEqual(steps, ["read", "read", "read", "prompt"] * 2)
 
 
 class UnsubmittedTest(DeliverCase):
@@ -304,7 +391,7 @@ class UnsubmittedTest(DeliverCase):
         aid = self.queued()
         self.herdr.respond("agent", "prompt", error=error)
         frames = [screen(self.line()) if frame == "ours" else frame for frame in after]
-        self.herdr.set_screen("w1:p1", EMPTY, EMPTY, *frames)
+        self.herdr.set_screen("w1:p1", EMPTY, EMPTY, EMPTY, *frames)
         return deliver.flush(aid)
 
     def test_our_doorbell_in_the_composer_gets_enter_only(self):
@@ -319,6 +406,30 @@ class UnsubmittedTest(DeliverCase):
         self.assertEqual([c[1] for c in self.typed()], ["prompt", "send-keys", "send-keys"])
         self.assertEqual(self.states(), ["sending"])
 
+    def test_no_enter_once_the_session_is_not_ready_for_it(self):
+        cases = {
+            "changed": agent(session="s2"),
+            "blocked": agent(status="blocked"),
+            "focused": agent(focused=True),
+        }
+        for reason, found in cases.items():
+            with self.subTest(reason=reason):
+                self.herdr.set_agents([agent()])
+                aid = self.queued()
+                self.herdr.respond("agent", "prompt", error="agent_prompt_stalled")
+                ours = screen(self.line(aid))
+                self.herdr.set_screen("w1:p1", EMPTY, EMPTY, EMPTY, ours)
+                pauses = []
+
+                def pause(_):
+                    pauses.append(1)
+                    if len(pauses) > 1:  # the first is between the composer reads
+                        self.herdr.set_agents([found])
+
+                with mock.patch.object(deliver, "sleep", pause):
+                    self.assertEqual(deliver.flush(aid), f"held:{reason}")
+                self.assertEqual((self.keys(), self.states(aid)), ([], ["sending"]))
+
     def test_already_submitted(self):
         self.assertEqual(self.flush(EMPTY), "sent")
         self.assertEqual((self.keys(), self.states()), ([], ["sent"]))
@@ -328,7 +439,7 @@ class UnsubmittedTest(DeliverCase):
             with self.subTest(case=case):
                 aid = self.queued()
                 self.herdr.respond("agent", "prompt", error="agent_prompt_stalled")
-                self.herdr.set_screen("w1:p1", EMPTY, EMPTY, shown)
+                self.herdr.set_screen("w1:p1", EMPTY, EMPTY, EMPTY, shown)
                 self.assertEqual(deliver.flush(aid), f"held:{reason}")
                 self.assertEqual((self.keys(), self.states(aid)), ([], ["sending"]))
 

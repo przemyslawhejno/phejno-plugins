@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import re
 import time
+import unicodedata
 
 import composer
 import herdr_api
@@ -32,10 +33,10 @@ def doorbell(aid: str, message: dict, assignment: dict) -> str:
     approval = message.get("approval")
     if approval is None:
         raise store.StoreError(f"{aid}/{message['n']} carries no approval to relay")
-    words = _one_line(approval["words"])
+    words, note = _one_line(approval["words"]), ""
     if len(words) > QUOTE_LIMIT:
-        words = words[:QUOTE_LIMIT - 1] + "…"
-    relayed = (f'Owner\'s approval, relayed by the assistant: "{words}" '
+        words, note = words[:QUOTE_LIMIT - 1] + "…", " (cut, full words in the file)"
+    relayed = (f'Owner\'s approval, relayed by the assistant: "{words}"{note} '
                f"({approval['date']}, covers: {_one_line(approval['covers'])}).")
     if kind == "approval":
         return f"{read}. {relayed}"
@@ -44,24 +45,37 @@ def doorbell(aid: str, message: dict, assignment: dict) -> str:
 
 
 def _one_line(text: str) -> str:
-    return UNTYPABLE.sub(" ", text)
+    """The owner's text as it is typed: one visible line that cannot close its own quotes."""
+    line = UNTYPABLE.sub(" ", text).replace('"', "'")
+    return "".join(c for c in line if unicodedata.category(c) != "Cf")
 
 
 def flush(aid: str) -> str:
-    """Delivers the oldest queued message, if the session can take it now."""
+    """Delivers the oldest queued message, if the session can take it now.
+
+    "held:unknown" means either that the message is still queued and will be
+    retried, or that typing had begun: it then stays in `sending` and is never
+    retried. Only the message's state tells which.
+    """
     if not store.messages(aid):
         return "nothing"
-    with open(store.assignment_dir(aid) / "flush.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        assignment = store.load()["assignments"][aid]
-        message = _next(assignment)
-        if message is None:
-            return "nothing"
-        line = doorbell(aid, message, assignment)
-        try:
-            return _deliver(aid, assignment, message["n"], line)
-        except herdr_api.HerdrError:
-            return "held:unknown"
+    assignment = store.load()["assignments"][aid]
+    if _next(assignment) is None:
+        return "nothing"
+    try:
+        session_id = assignment["session_id"]
+        if not session_id:
+            held, found = _locate(assignment)
+            if held:
+                return held
+            session_id = found["agent_session"]["value"]
+        # one typist per session, however many assignments share it
+        name = re.sub(r"[^\w-]", "_", session_id)
+        with open(store.state_dir() / f"typing-{name}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _deliver(aid, session_id)
+    except herdr_api.HerdrError:
+        return "held:unknown"
 
 
 def flush_all() -> dict[str, str]:
@@ -79,7 +93,7 @@ def overdue(now: float) -> list[dict]:
         if assignment["state"] == "closed":
             continue
         for message in assignment["messages"]:
-            if message["state"] == "received":
+            if message["state"] in ("received", "dropped"):
                 continue
             since = message["queued_at" if message["state"] == "queued" else "typed_at"]
             if now - since > OVERDUE_S:
@@ -94,36 +108,45 @@ def _next(assignment: dict) -> dict | None:
     return next((m for m in assignment["messages"] if m["state"] == "queued"), None)
 
 
-def _deliver(aid: str, assignment: dict, n: int, line: str) -> str:
-    agents = herdr_api.agents()
-    found = herdr_api.resolve(assignment, agents)
-    if found is None:
-        occupied = any(a.get("pane_id") == assignment["pane_id"] for a in agents)
-        return "held:changed" if occupied else "held:gone"
-    session_id = assignment["session_id"] or (found.get("agent_session") or {}).get("value")
-    if not session_id:
-        return "held:gone"
-    pane_id = found["pane_id"]
+def _deliver(aid: str, session_id: str) -> str:
+    """Types the next message; the caller holds the session's lock."""
+    assignment = store.load()["assignments"][aid]
+    message = _next(assignment)
+    if message is None:
+        return "nothing"
+    if assignment["session_id"] not in (None, session_id):
+        return "held:changed"  # rebound while we waited for the lock
+    line = doorbell(aid, message, assignment)
+    target = {**assignment, "session_id": session_id}
+    held, found = _locate(target)
+    if held:
+        return held
+    pane_id = target["pane_id"] = found["pane_id"]
     if (session_id, pane_id) != (assignment["session_id"], assignment["pane_id"]):
         store.update(lambda reg: reg["assignments"][aid].update(
             session_id=session_id, pane_id=pane_id))
-    status = found.get("agent_status")
-    if status == "blocked":
-        return "held:blocked"
-    if status not in ("idle", "done", "working"):
-        return "held:unknown"
-    if found.get("focused") is not False:
-        return "held:focused"
-    for read in range(2):
-        if read:
-            sleep(PAUSE_S)
-        state = composer.classify(herdr_api.screen(pane_id))
-        if state != "empty":
-            return f"held:{state}"
+    held = _refusal(found) or _composer_refusal(pane_id)
+    if held:
+        return held
+    sleep(PAUSE_S)
+    held = _composer_refusal(pane_id)
+    if held:
+        return held
+    n = message["n"]
     if not _move(aid, n, "queued", state="sending", typed_at=store.now()):
         return "nothing"  # dropped while the composer was being read
+    # The claim can be slow. Look again, and put nothing slow between this and typing.
     try:
-        outcome = herdr_api.prompt(pane_id, line, working=status == "working")
+        held, found = _recheck(target)
+        held = held or _composer_refusal(pane_id)
+    except herdr_api.HerdrError:
+        held = "held:unknown"
+    if held:
+        _move(aid, n, "sending", state="queued")
+        return held
+    working = found["agent_status"] == "working"
+    try:
+        outcome = herdr_api.prompt(pane_id, line, working=working)
     except herdr_api.HerdrError as exc:
         if exc.code != "agent_blocked":
             raise
@@ -132,25 +155,65 @@ def _deliver(aid: str, assignment: dict, n: int, line: str) -> str:
         return "held:blocked"
     result = "sent"
     if outcome != "started":
-        result = _settle(pane_id, line, enters=2 if outcome == "stalled" else 0)
+        result = _settle(target, line, enters=2 if outcome == "stalled" else 0)
     if result == "sent":
         # the session may have acknowledged before the prompt returned
         _move(aid, n, "sending", state="sent")
     return result
 
 
-def _settle(pane_id: str, line: str, enters: int) -> str:
+def _locate(assignment: dict) -> tuple[str, dict]:
+    """("", the assignment's live agent), or (why there is none, {})."""
+    agents = herdr_api.agents()
+    found = herdr_api.resolve(assignment, agents)
+    if found is None:
+        occupied = any(a.get("pane_id") == assignment["pane_id"] for a in agents)
+        return "held:changed" if occupied else "held:gone", {}
+    if not (assignment["session_id"] or (found.get("agent_session") or {}).get("value")):
+        return "held:gone", {}
+    return "", found
+
+
+def _refusal(found: dict) -> str:
+    """Why this agent must not be typed into now, or ""."""
+    status = found.get("agent_status")
+    if status == "blocked":
+        return "held:blocked"
+    if status not in ("idle", "done", "working"):
+        return "held:unknown"
+    if found.get("focused") is not False:
+        return "held:focused"
+    return ""
+
+
+def _recheck(target: dict) -> tuple[str, dict]:
+    """The session again: still in the same pane and still open to typing."""
+    held, found = _locate(target)
+    if not held and found["pane_id"] != target["pane_id"]:
+        held = "held:changed"
+    return held or _refusal(found), found
+
+
+def _composer_refusal(pane_id: str) -> str:
+    state = composer.classify(herdr_api.screen(pane_id))
+    return "" if state == "empty" else f"held:{state}"
+
+
+def _settle(target: dict, line: str, enters: int) -> str:
     """For text herdr did not see submitted: looks where it went and adds nothing but enter."""
     while True:
         sleep(PAUSE_S)
-        content = composer.text(herdr_api.screen(pane_id))
+        held = _recheck(target)[0] if enters else ""
+        content = composer.text(herdr_api.screen(target["pane_id"]))
         if content is None:
-            return "held:unknown"
+            return held or "held:unknown"
         if not content:
             return "sent"
         if not enters or "".join(content.split()) != "".join(line.split()):
             return "held:draft"
-        herdr_api.keys(pane_id, "enter")
+        if held:
+            return held
+        herdr_api.keys(target["pane_id"], "enter")
         enters -= 1
 
 

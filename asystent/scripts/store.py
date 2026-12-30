@@ -20,6 +20,16 @@ CONDITION_KINDS = ("pane_blocked", "pane_closed", "quiet", "undelivered", "pause
 WAKE_KINDS = ("question", "blocked", "done", "failed") + CONDITION_KINDS
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
+APPROVAL_SECTION = """
+
+## Owner's approval, relayed by the assistant
+
+Date: {date}
+Covers: {covers}
+Words:
+
+{words}
+"""
 
 
 class StoreError(Exception):
@@ -117,8 +127,8 @@ def new_assignment(title: str, project: str, words: str, use_tech_lead: bool = F
 def approve(aid: str, words: str, covers: str) -> None:
     def add(reg: dict) -> None:
         assignment = _assignment(reg, aid)
-        if not words.strip():
-            raise StoreError("an approval needs the owner's words")
+        if not words.strip() or not covers.strip():
+            raise StoreError("an approval needs the owner's words and what they cover")
         date = time.strftime("%Y-%m-%d", time.localtime(now()))
         assignment["approvals"].append({"words": words, "date": date, "covers": covers})
         if assignment["state"] == "draft":
@@ -263,17 +273,23 @@ def add_message(aid: str, kind: str, text: str) -> dict:
 
     def add(reg: dict) -> dict:
         assignment = _assignment(reg, aid)
+        if assignment["state"] == "closed":
+            raise StoreError(f"{aid} is closed")
         relayed = {}
         if kind in ("brief", "approval"):
             if not assignment["approvals"]:
                 raise StoreError(f"{aid} has no approval to relay with its {kind}")
             # an approval covers what it was given for, not what is approved later
             relayed = {"approval": dict(assignment["approvals"][-1])}
+        body = text if text.endswith("\n") else text + "\n"
+        if relayed:
+            # the typed quote may be cut, so the file always holds all of it
+            body = body.rstrip("\n") + APPROVAL_SECTION.format(**relayed["approval"])
         messages = assignment["messages"]
         n = len(messages) + 1
         _private_dir(state_dir() / "assignments")
         path = _private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
-        _write(path, text if text.endswith("\n") else text + "\n")
+        _write(path, body)
         message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
                    "queued_at": now(), **relayed}
         messages.append(message)
@@ -295,3 +311,15 @@ def set_message(aid: str, n: int, **fields) -> None:
         raise StoreError(f"{aid} has no message {n}")
 
     update(change)
+
+
+def drop_message(aid: str, n: int) -> None:
+    """Takes back a message that has not been typed yet."""
+    def drop(reg: dict) -> None:
+        for message in _assignment(reg, aid)["messages"]:
+            if message["n"] == n and message["state"] == "queued":
+                message["state"] = "dropped"
+                return
+        raise StoreError(f"{aid} has no queued message {n}")
+
+    update(drop)

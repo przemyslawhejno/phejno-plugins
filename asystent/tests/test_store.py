@@ -89,8 +89,9 @@ class RegisterTest(StoreTest):
 
     def test_blank_approval_leaves_draft(self):
         self.new()
-        with self.assertRaises(store.StoreError):
-            store.approve("A1", " \n", "all")
+        for words, covers in ((" \n", "all"), ("tak", " \n")):
+            with self.subTest(words=words, covers=covers), self.assertRaises(store.StoreError):
+                store.approve("A1", words, covers)
         self.assertEqual("draft", self.assignment()["state"])
         self.assertEqual([], self.assignment()["approvals"])
 
@@ -119,7 +120,7 @@ class RegisterTest(StoreTest):
         self.assertEqual((1, "brief", "queued", self.clock),
                          (first["n"], first["kind"], first["state"], first["queued_at"]))
         self.assertEqual(store.assignment_dir("A1"), Path(first["path"]).parent)
-        self.assertEqual("zażółć\n", Path(first["path"]).read_text(encoding="utf-8"))
+        self.assertEqual("dalej\n", Path(second["path"]).read_text(encoding="utf-8"))
         self.assertNotEqual(first["path"], second["path"])
         store.set_message("A1", 2, state="sent", sent_at=5)
         self.assertEqual(["queued", "sent"], [m["state"] for m in store.messages("A1")])
@@ -141,6 +142,30 @@ class RegisterTest(StoreTest):
         self.assertEqual([first, second, None],
                          [m.get("approval") for m in store.messages("A1")])
 
+    def test_the_file_of_a_brief_or_approval_ends_with_the_whole_approval(self):
+        self.new()
+        words = "tak " + "x" * 1000 + '\nale "nie wydawaj" beze mnie'
+        store.approve("A1", words, "wymagania 1-3")
+        date = self.assignment()["approvals"][0]["date"]
+        for kind in ("brief", "approval"):
+            with self.subTest(kind=kind):
+                path = store.add_message("A1", kind, "zażółć\n")["path"]
+                self.assertEqual(
+                    "zażółć\n\n## Owner's approval, relayed by the assistant\n\n"
+                    f"Date: {date}\nCovers: wymagania 1-3\nWords:\n\n{words}\n",
+                    Path(path).read_text(encoding="utf-8"))
+
+    def test_only_a_queued_message_can_be_taken_back(self):
+        self.new()
+        store.add_message("A1", "message", "a")
+        store.add_message("A1", "message", "b")
+        store.set_message("A1", 2, state="sending")
+        store.drop_message("A1", 1)
+        for n in (1, 2, 3):
+            with self.subTest(n=n), self.assertRaises(store.StoreError):
+                store.drop_message("A1", n)
+        self.assertEqual(["dropped", "sending"], [m["state"] for m in store.messages("A1")])
+
     def test_close_drops_the_queued_messages(self):
         self.new()
         for text in ("a", "b", "c"):
@@ -151,6 +176,17 @@ class RegisterTest(StoreTest):
         self.assertEqual("closed", self.assignment()["state"])
         self.assertEqual(["sent", "sending", "dropped"], [m["state"] for m in store.messages("A1")])
 
+    def test_a_closed_assignment_takes_no_message(self):
+        self.new()
+        store.approve("A1", "tak", "wymagania")
+        store.close_assignment("A1")
+        for kind in store.MESSAGE_KINDS:
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(store.StoreError, "^A1 is closed$"):
+                    store.add_message("A1", kind, "x")
+        self.assertEqual([], store.messages("A1"))
+        self.assertFalse(store.assignment_dir("A1").exists())
+
     def test_unknown_kind_or_id_raises(self):
         self.new()
         calls = [
@@ -160,6 +196,7 @@ class RegisterTest(StoreTest):
             lambda: store.add_event(None, "done", "x"),
             lambda: store.approve("A9", "tak", "all"),
             lambda: store.close_assignment("A9"),
+            lambda: store.drop_message("A9", 1),
             lambda: store.note("A1", "idea", "x"),
             lambda: store.note("A9", "order", "x"),
             lambda: store.add_message("A1", "doorbell", "x"),
