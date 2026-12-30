@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shlex
+import time
 from contextlib import contextmanager
 from typing import Iterator
 
@@ -19,6 +20,10 @@ import herdr_api
 import store
 import view
 
+sleep = time.sleep
+clock = time.monotonic
+# how long an answered dialog may stay on the screen
+GONE_S = 3
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # above the 30 s herdr itself waits for the session to be ready
 START_TIMEOUT_S = 40
@@ -64,11 +69,11 @@ def open_session(aid: str, name: str, workspace_label: str, force: bool = False)
         if not any(m["kind"] == "brief" and m["state"] == "queued" for m in assignment["messages"]):
             raise Refused(f"{aid} has no brief waiting to be typed")
         project = assignment["project"]
-        if not os.path.isdir(project):
-            raise Refused(f"the project of {aid} is not a directory: {project}")
+        # herdr would read a relative one from its own folder
+        if not os.path.isabs(project) or not os.path.isdir(project):
+            raise Refused(f"the project of {aid} is not a directory given in full: {project}")
         agents = herdr_api.agents()
-        if herdr_api.resolve(assignment, agents):
-            raise Refused(f"{aid} already has a session")
+        _refuse_second_session(aid, assignment, agents)
         others = (a for other, a in reg["assignments"].items()
                   if other != aid and a["state"] != "closed")
         if any(found.get("name") == name for found in agents) \
@@ -109,8 +114,11 @@ def adopt(aid: str, target: str) -> None:
         reg = store.load()
         assignment = _assignment(reg, aid)
         agents = herdr_api.agents()
-        if herdr_api.resolve(assignment, agents):
-            raise Refused(f"{aid} already has a session; use rebind to move it")
+        _refuse_second_session(aid, assignment, agents)
+        # what is queued would be typed as approved work, ahead of the reporting rules
+        if assignment["approvals"] or assignment["messages"]:
+            raise Refused(f"{aid} already has an approval or a message; "
+                          "adopt into a new assignment")
         found = _free_session(reg, agents, target, aid)
         _tie(aid, found, adopted=True)
         launcher = shlex.quote(str(store.state_dir().absolute() / "bin" / "asystent"))
@@ -119,13 +127,27 @@ def adopt(aid: str, target: str) -> None:
 
 
 def rebind(aid: str, target: str) -> None:
-    """Ties the assignment to the session it continues in, after `/clear` or a resume."""
+    """Follows the same work to the session it goes on in, after `/clear` or a resume."""
     with _tying():
         reg = store.load()
         assignment = _assignment(reg, aid)
         agents = herdr_api.agents()
         found = _free_session(reg, agents, target, aid)
-        old = assignment["session_id"] or _session_id(herdr_api.resolve(assignment, agents) or {})
+        old, pane_id, name = assignment["session_id"], assignment["pane_id"], assignment["agent"]
+        if not old and (assignment.get("left_tab") or not pane_id):
+            raise Refused(f"no session ever ran for {aid}, so there is nothing to rebind")
+        current = _live(assignment, agents)
+        if current and current is not found:
+            raise Refused(f"{aid} still has a session in {current['pane_id']}; "
+                          f"{target} does not continue it")
+        if not (old and _session_id(found) == old or found["pane_id"] == pane_id
+                or name and found.get("name") == name):
+            raise Refused(f"{target} does not continue {aid}: the session id, the pane "
+                          f"({pane_id}) and the name ({name}) all differ")
+        cwd = herdr_api.call("pane", "get", found["pane_id"])["pane"].get("cwd")
+        if not _inside(cwd, assignment["project"]):
+            raise Refused(f"{target} works in {cwd or 'a folder herdr does not show'}, "
+                          f"not in the project of {aid} ({assignment['project']})")
         # a delivery to the old session would otherwise write its id back
         with deliver.typing_lock(old or _session_id(found)):
             _tie(aid, found)
@@ -134,10 +156,10 @@ def rebind(aid: str, target: str) -> None:
 def show_dialog(target: str) -> dict:
     """What the session asks; only a `question` can be answered from here."""
     found = _find(target, herdr_api.agents())
-    dialog = _dialog(found)
+    dialog = _screen_dialog(found["pane_id"])
     if dialog is None:
         raise Refused(f"no dialog is open in {target}")
-    return dialog
+    return {**dialog, "fingerprint": _occurrence(found, dialog)}
 
 
 def answer_dialog(target: str, fingerprint: str, key: str) -> None:
@@ -153,16 +175,23 @@ def answer_dialog(target: str, fingerprint: str, key: str) -> None:
         if not any(a["state"] != "closed" and herdr_api.resolve(a, [found]) for a in assignments):
             raise Refused(f"{target} has no open assignment, so nothing is typed into it; "
                           f"{open_tab}")
-        dialog = _dialog(found) if found["agent_status"] == "blocked" else None
+        if found.get("focused") is not False:
+            raise Refused(f"the owner is in that tab ({target}); let them answer there")
+        if found.get("state_change_seq") is None:
+            raise Refused(f"herdr does not number what {target} shows; {open_tab}")
+        pane_id = found["pane_id"]
+        dialog = _screen_dialog(pane_id) if found["agent_status"] == "blocked" else None
         if dialog is None:
             raise Refused(f"no dialog is open in {target}")
         if dialog["kind"] != "question":
             raise Refused(f"what {target} shows is not a question with choices; {open_tab}")
-        if dialog["fingerprint"] != fingerprint:
+        if _occurrence(found, dialog) != fingerprint:
             raise Refused(f"the dialog in {target} has changed; show it to the owner again")
         if key not in (option["key"] for option in dialog["options"]):
             raise Refused(f"{key!r} is not an option of the dialog in {target}")
-        herdr_api.keys(found["pane_id"], key)
+        herdr_api.keys(pane_id, key)
+        # still locked: a second answer must not read the screen before it is redrawn
+        _await_gone(target, pane_id, dialog["fingerprint"])
 
 
 def bring_owner(target: str) -> None:
@@ -207,19 +236,43 @@ def _find(target: str, agents: list[dict]) -> dict:
     raise Refused(f"no Claude session at {target}")
 
 
+def _live(assignment: dict, agents: list[dict]) -> dict | None:
+    """The agent that is the assignment's session, or after `/clear` may be."""
+    found = herdr_api.resolve(assignment, agents) \
+        or herdr_api.resolve({**assignment, "session_id": None}, agents)
+    # an unnamed session is left with its pane only, when its id is listed nowhere
+    if found is None and assignment["session_id"]:
+        found = next((a for a in agents if a.get("pane_id") == assignment["pane_id"]), None)
+    return found
+
+
+def _refuse_second_session(aid: str, assignment: dict, agents: list[dict]) -> None:
+    current = _live(assignment, agents)
+    if current:
+        raise Refused(f"{aid} already has a session in {current['pane_id']}; "
+                      "use rebind if it goes on there")
+
+
+def _inside(cwd: str | None, project: str) -> bool:
+    if not cwd or not os.path.isabs(project):
+        return False
+    root = os.path.realpath(project)
+    return os.path.commonpath([root, os.path.realpath(cwd)]) == root
+
+
 def _free_session(reg: dict, agents: list[dict], target: str, aid: str) -> dict:
     """The target, when it can be identified and is nobody's but perhaps `aid`'s."""
     found = _find(target, agents)
     if not _session_id(found):
         raise Refused(f"herdr shows no session id for {target}, so it cannot be told apart")
-    if found is herdr_api.resolve(reg["assistant"] or {}, agents):
+    assistant = reg["assistant"] or {}
+    # by pane too: after its own /clear the register still holds the old session id
+    in_its_pane = found["pane_id"] == assistant.get("pane_id")
+    if in_its_pane or found is herdr_api.resolve(assistant, agents):
         raise Refused(f"{target} is the assistant's own session")
     for other, assignment in reg["assignments"].items():
-        if other == aid or assignment["state"] == "closed":
-            continue
-        # by name and pane too: after /clear the worker has a new session id
-        if herdr_api.resolve(assignment, [found]) \
-                or herdr_api.resolve({**assignment, "session_id": None}, [found]):
+        if other != aid and assignment["state"] != "closed" \
+                and _live(assignment, agents) is found:
             raise Refused(f"{target} already belongs to {other}; close it or rebind it")
     return found
 
@@ -235,9 +288,9 @@ def _left_tab(assignment: dict) -> tuple[str, str] | None:
         if exc.code != "pane_not_found":
             raise
         return None
-    project = assignment["project"]
-    if pane["tab_id"] != left["tab_id"] or pane.get("agent") \
-            or os.path.realpath(pane.get("cwd") or project) != os.path.realpath(project):
+    cwd = pane.get("cwd")
+    if pane["tab_id"] != left["tab_id"] or pane.get("agent") or not cwd \
+            or os.path.realpath(cwd) != os.path.realpath(assignment["project"]):
         return None
     return left["tab_id"], left["pane_id"]
 
@@ -256,18 +309,34 @@ def _new_tab(workspace_label: str, name: str, project: str) -> tuple[str, str]:
     return made["tab"]["tab_id"], made["root_pane"]["pane_id"]
 
 
-def _dialog(found: dict) -> dict | None:
-    dialog = composer.parse_dialog(herdr_api.screen(found["pane_id"]))
-    if dialog:
-        # two sessions can ask the very same thing
-        seen = f"{_session_id(found)}\n{dialog['fingerprint']}".encode("utf-8")
-        dialog["fingerprint"] = hashlib.sha256(seen).hexdigest()[:12]
-    return dialog
+def _screen_dialog(pane_id: str) -> dict | None:
+    return composer.parse_dialog(herdr_api.screen(pane_id))
+
+
+def _occurrence(found: dict, dialog: dict) -> str:
+    """This dialog, in this session, at this point of its run: the same words come back."""
+    seen = f"{_session_id(found)}\n{found.get('state_change_seq')}\n{dialog['fingerprint']}"
+    return hashlib.sha256(seen.encode("utf-8")).hexdigest()[:12]
+
+
+def _await_gone(target: str, pane_id: str, shown: str) -> None:
+    deadline = clock() + GONE_S
+    sent = f"the key was sent to {target}, do not send it again"
+    while True:
+        sleep(deliver.PAUSE_S)
+        try:
+            dialog = _screen_dialog(pane_id)
+        except herdr_api.HerdrError as exc:
+            raise Refused(f"{sent}; its screen could not be read ({exc})") from None
+        if not dialog or dialog["fingerprint"] != shown:
+            return
+        if clock() >= deadline:
+            raise Refused(f"{sent}; the dialog is still there, open that tab")
 
 
 def _prompt_name(pane_id: str) -> str:
     try:
-        dialog = composer.parse_dialog(herdr_api.screen(pane_id))
+        dialog = _screen_dialog(pane_id)
     except herdr_api.HerdrError:
         dialog = None
     return dialog["header"] if dialog else "one that could not be read"
@@ -275,6 +344,6 @@ def _prompt_name(pane_id: str) -> str:
 
 def _label(pane_id: str, aid: str, title: str, stage: str) -> None:
     try:
-        herdr_api.label(pane_id, f"{aid} {title}", stage)
+        herdr_api.label(pane_id, deliver.UNTYPABLE.sub(" ", f"{aid} {title}"), stage)
     except herdr_api.HerdrError:
         pass  # the sidebar is cosmetic and the session is already tied

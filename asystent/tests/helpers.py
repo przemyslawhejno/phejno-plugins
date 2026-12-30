@@ -152,13 +152,17 @@ class FakeHerdr:
         self._set("workspaces", workspaces)
 
     def set_pane(self, pane_id, **fields):
-        """Change a pane made by `tab create`; with no fields, close it."""
-        panes = self._read()["panes"]
+        """Change what `pane get` shows, or add a pane; None drops a field, no fields the pane."""
+        panes = self._read().get("panes", {})
         if fields:
-            panes[pane_id].update(fields)
+            pane = {**panes.get(pane_id, {"pane_id": pane_id}), **fields}
+            panes[pane_id] = {k: v for k, v in pane.items() if v is not None}
         else:
             del panes[pane_id]
         self._set("panes", panes)
+
+    def reset_panes(self):
+        self._set("panes", {})
 
     def set_screen(self, pane_id, *frames):
         """Each read takes the next frame; the last one stays."""

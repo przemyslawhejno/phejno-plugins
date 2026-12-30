@@ -30,9 +30,12 @@ def question(second: str = "Nie") -> str:
                       "  ↑/↓ to navigate · enter to select · esc to cancel"]) + "\n"
 
 
-def agent(pane_id="w1:p1", session="s1", name="docs", status="idle", kind="claude"):
+def agent(pane_id="w1:p1", session="s1", name="docs", status="idle", kind="claude",
+          seq=3, focused=False):
     found = {"agent": kind, "pane_id": pane_id, "name": name,
-             "agent_status": status, "focused": False}
+             "agent_status": status, "focused": focused}
+    if seq is not None:
+        found["state_change_seq"] = seq
     if session:
         found["agent_session"] = {"value": session}
     return found
@@ -67,6 +70,11 @@ class Case(unittest.TestCase):
         aid = self.new(brief=False)
         self.tie(aid, session_id=session, pane_id=pane_id, agent=name)
         return aid
+
+    def pane(self, pane_id, cwd="project"):
+        """A pane `pane get` knows, in the project unless said otherwise; None hides it."""
+        folder = self.project if cwd == "project" else cwd
+        self.herdr.set_pane(pane_id, tab_id="w1:t1", **({"cwd": folder} if folder else {}))
 
     def tie(self, aid, **fields):
         store.update(lambda reg: reg["assignments"][aid].update(fields))
@@ -126,8 +134,9 @@ class OpenTest(Case):
 
     def test_what_is_refused_creates_nothing(self):
         self.herdr.set_agents([agent(), agent("w1:p2", "s2", "trasy")])
-        running, ready = self.new(), self.new()
+        running, cleared, ready = self.new(), self.new(), self.new()
         self.tie(running, session_id="s1", pane_id="w1:p1", agent="docs")
+        self.tie(cleared, session_id="before-clear", pane_id="w1:p2", agent="trasy")
         cases = {
             "no approval": (self.new(approved=False), "csv", "approval"),
             "no brief": (self.new(brief=False), "csv", "brief"),
@@ -135,6 +144,8 @@ class OpenTest(Case):
             "no such assignment": ("A99", "csv", "unknown assignment"),
             "closed": (self.new(), "csv", "closed"),
             "no project folder": (self.new(), "csv", "not a directory"),
+            "a relative project": (self.new(), "csv", "not a directory"),
+            "cleared in the worker": (cleared, "pdf", "already has a session"),
             "already running": (running, "csv", "already has a session"),
             "name of a live agent": (ready, "trasy", "in use"),
             "name of another assignment": (ready, "mapy", "in use"),
@@ -144,6 +155,7 @@ class OpenTest(Case):
         store.set_message(cases["brief already typed"][0], 1, state="sent")
         store.close_assignment(cases["closed"][0])
         self.tie(cases["no project folder"][0], project=self.project + "/none")
+        self.tie(cases["a relative project"][0], project=".")
         self.tied(session="gone", pane_id="w5:p5", name="mapy")
         for case, (aid, name, says) in cases.items():
             with self.subTest(case=case):
@@ -229,6 +241,7 @@ class OpenTest(Case):
         cases = {
             "closed": lambda: self.herdr.set_pane("w9:p1"),
             "another folder": lambda: self.herdr.set_pane("w9:p1", cwd="/elsewhere"),
+            "a folder herdr does not show": lambda: self.herdr.set_pane("w9:p1", cwd=None),
             "another tab under the same pane id": lambda: self.herdr.set_pane(
                 "w9:p1", tab_id="w9:t7"),
             "something runs in it": lambda: self.herdr.set_agents([agent("w9:p1", "x", None)]),
@@ -266,11 +279,17 @@ class AdoptTest(Case):
                 self.assertEqual((label[2], label[6]), (found["pane_id"], f"task={aid} stare"))
         self.assertEqual(self.calls("agent", "prompt"), [])
 
+    def test_control_characters_in_a_title_do_not_reach_the_sidebar(self):
+        sessions.adopt(self.new("a\x00b\nc", approved=False), "docs")
+        self.assertEqual(self.calls("pane", "report-metadata")[-1][6], "task=A1 a b c")
+
     def test_refusals(self):
         taken = self.tied("s1", "w1:p1", "docs")
         closed = self.new(approved=False)
         store.close_assignment(closed)
         aid = self.new(approved=False)
+        approved, written = self.new(brief=False), self.new(approved=False)
+        store.add_message(written, "message", "treść")
         self.herdr.set_agents([*herdr_api.agents(), agent("w1:p3", "s3", "kod", kind="codex"),
                                agent("w1:p4", None, "bezid")])
         cases = {
@@ -281,24 +300,81 @@ class AdoptTest(Case):
             "no session id": (aid, "bezid", "session id"),
             "an assignment that has a session": (taken, "w1:p2", "rebind"),
             "a closed assignment": (closed, "w1:p2", "closed"),
+            "an assignment with an approval": (approved, "w1:p2", "approval"),
+            "an assignment with a message": (written, "w1:p2", "message"),
         }
         for case, (into, target, says) in cases.items():
             with self.subTest(case=case):
                 self.refused(sessions.adopt, into, target, says=says)
-        # after /clear the same pane and name are still that assignment's
-        self.herdr.set_agents([agent(session="s1-after")])
-        self.refused(sessions.adopt, aid, "docs", says=taken)
+        # after /clear the pane is still that assignment's, named or not
+        for name, target in (("docs", "docs"), (None, "w1:p1")):
+            with self.subTest(name=name):
+                self.tie(taken, agent=name)
+                self.herdr.set_agents([agent(session="s1-after", name=name)])
+                self.refused(sessions.adopt, aid, target, says=taken)
+                self.refused(sessions.adopt, taken, target, says="rebind")
+        # the assistant's pane, before the register learns its new session id
+        store.update(lambda reg: reg["assistant"].update(pane_id="w1:p9"))
+        self.herdr.set_agents([agent("w1:p9", "me-after", "asystent")])
+        self.refused(sessions.adopt, aid, "w1:p9", says="assistant")
         self.assertEqual(self.assignment(aid)["messages"], [])
+
+    def test_the_pane_a_session_has_left_is_free(self):
+        self.tied("s1", "w1:p1", None)
+        self.herdr.set_agents([agent("w3:p1", "s1", None), agent("w1:p1", "s7", None)])
+        aid = self.new(approved=False)
+        sessions.adopt(aid, "w1:p1")
+        self.assertEqual(self.assignment(aid)["session_id"], "s7")
 
 
 class RebindTest(Case):
-    def test_rebind_ties_the_assignment_to_the_new_session(self):
+    def test_the_same_work_is_followed_to_its_new_session_id_or_pane(self):
+        cases = {
+            "after /clear": agent("w1:p1", "s1-after", None),
+            "the same name elsewhere": agent("w2:p1", "s1-after", "docs"),
+            "resumed in another tab": agent("w2:p1", "s1", None),
+        }
+        inside = os.path.join(self.project, "src")
+        for case, found in cases.items():
+            with self.subTest(case=case):
+                aid = self.tied()
+                self.herdr.set_agents([found])
+                self.pane(found["pane_id"], inside)
+                sessions.rebind(aid, found["pane_id"])
+                tied = self.assignment(aid)
+                self.assertEqual(
+                    (tied["session_id"], tied["pane_id"], tied["agent"]),
+                    (found["agent_session"]["value"], found["pane_id"], found["name"]))
+                store.close_assignment(aid)
+
+    def test_no_other_session_gets_the_assignment(self):
         aid = self.tied()
-        self.herdr.set_agents([agent("w2:p1", "s1-after", "docs")])
-        sessions.rebind(aid, "docs")
-        found = self.assignment()
-        self.assertEqual((found["session_id"], found["pane_id"], found["agent"]),
-                         ("s1-after", "w2:p1", "docs"))
+        never, failed = self.new(), self.new()
+        self.tie(failed, agent="csv", pane_id="w9:p1",
+                 left_tab={"tab_id": "w9:t1", "pane_id": "w9:p1"})
+        here = agent(session="s1-after")
+        cases = {
+            "an unrelated session": (
+                aid, [agent("w3:p3", "x", "inne")], "project", "all differ"),
+            "the old session still runs": (
+                aid, [agent("w2:p2", "s1", None), agent("w1:p1", "x", "docs")], "project",
+                "in w2:p2"),
+            "another folder": (aid, [here], "/elsewhere", "/elsewhere"),
+            "beside the project": (aid, [here], self.project + "-obok", "-obok"),
+            "a folder herdr does not show": (aid, [here], None, "folder"),
+            "an assignment never opened": (
+                never, [agent("w3:p3", "x", "inne")], "project", "no session ever"),
+            "a start that failed": (
+                failed, [agent("w9:p1", "x", None)], "project", "no session ever"),
+        }
+        before = store.load()["assignments"]
+        for case, (into, agents, cwd, says) in cases.items():
+            with self.subTest(case=case):
+                self.herdr.set_agents(agents)
+                self.herdr.reset_panes()
+                self.pane(agents[-1]["pane_id"], cwd)
+                self.refused(sessions.rebind, into, agents[-1]["pane_id"], says=says)
+        self.assertEqual(store.load()["assignments"], before)
 
     def test_not_to_the_assistant_or_to_another_assignments_session(self):
         store.update(lambda reg: reg.update(assistant={"session_id": "me"}))
@@ -312,15 +388,17 @@ class RebindTest(Case):
     def test_a_flush_under_way_cannot_write_the_old_session_back(self):
         aid = self.tied()
         store.add_message(aid, "message", "treść")
-        self.herdr.set_agents([agent("w1:p2", "s1", None), agent("w1:p1", "s2", "docs")])
+        self.herdr.set_agents([agent("w1:p2", "s1", "docs")])
         self.herdr.set_screen("w1:p2", EMPTY)
-        other, outcome = self.in_thread(sessions.rebind, aid, "w1:p1")
+        self.pane("w1:p2")
+        other, outcome = self.in_thread(sessions.rebind, aid, "w1:p2")
         agents = herdr_api.agents
 
         def interrupted():
-            # the flush has read the assignment and not yet written where it found it
+            # the flush has found the old session and not yet written where; then `/clear`
             found = agents()
             if other.ident is None:
+                self.herdr.set_agents([agent("w1:p2", "s2", "docs")])
                 other.start()
                 other.join(0.2)
             return found
@@ -337,6 +415,20 @@ class DialogTest(Case):
         self.aid = self.tied()
         self.herdr.set_agents([agent(status="blocked")])
         self.herdr.set_screen("w1:p1", question())
+        self.redraws, self.seconds = True, 0.0
+        keys = herdr_api.keys
+
+        def press(*args):
+            keys(*args)
+            if self.redraws:
+                self.herdr.set_screen("w1:p1", EMPTY)
+
+        def wait(seconds):
+            self.seconds += seconds
+
+        self.patch(mock.patch.object(herdr_api, "keys", press))
+        self.patch(mock.patch.object(sessions, "sleep", wait))
+        self.patch(mock.patch.object(sessions, "clock", lambda: self.seconds))
 
     def keys(self) -> list:
         return [c[2:] for c in self.calls("agent", "send-keys")]
@@ -349,8 +441,9 @@ class DialogTest(Case):
         self.assertEqual(sessions.show_dialog("w1:p1"), dialog)
         sessions.answer_dialog("docs", dialog["fingerprint"], "2")
         self.assertEqual(self.keys(), [["w1:p1", "2"]])
-        self.assertEqual([c[:2] for c in self.herdr.calls()[-3:]],
-                         [["agent", "list"], ["pane", "read"], ["agent", "send-keys"]])
+        calls = [c[:2] for c in self.herdr.calls()]
+        sent = calls.index(["agent", "send-keys"])
+        self.assertEqual(calls[sent - 2:sent], [["agent", "list"], ["pane", "read"]])
 
     def test_no_key_once_anything_differs_from_what_was_shown(self):
         shown = sessions.show_dialog("docs")["fingerprint"]
@@ -359,6 +452,11 @@ class DialogTest(Case):
             "another dialog": (shown, "1", agent(status="blocked"), question("Nigdy"), "changed"),
             "no dialog": (shown, "1", agent(status="blocked"), EMPTY, "no dialog"),
             "not blocked": (shown, "1", agent(status="idle"), question(), "no dialog"),
+            "asked again": (shown, "1", agent(status="blocked", seq=5), question(), "changed"),
+            "no occurrence number": (
+                shown, "1", agent(status="blocked", seq=None), question(), "open that tab"),
+            "the owner is in the tab": (
+                shown, "1", agent(status="blocked", focused=True), question(), "owner is in"),
             "another session, same dialog": (
                 shown, "1", agent(session="s2", status="blocked"), question(), "changed"),
             "a wrong fingerprint": ("0" * 12, "1", agent(status="blocked"), question(), "changed"),
@@ -405,6 +503,29 @@ class DialogTest(Case):
             self.assertEqual(self.keys(), [])
         other.join(5)
         self.assertEqual((outcome, self.keys()), (["done"], [["w1:p1", "1"]]))
+
+    def test_two_answers_before_the_screen_redraws_send_one_key(self):
+        shown = sessions.show_dialog("docs")["fingerprint"]
+        self.redraws = False
+        other, outcome = self.in_thread(sessions.answer_dialog, "docs", shown, "1")
+
+        def redraw_late(_):
+            if other.ident is None:
+                other.start()
+                other.join(0.2)
+                self.herdr.set_screen("w1:p1", question("Potem"))
+
+        with mock.patch.object(sessions, "sleep", redraw_late):
+            sessions.answer_dialog("docs", shown, "1")
+        other.join(5)
+        self.assertEqual((outcome, self.keys()), (["refused"], [["w1:p1", "1"]]))
+
+    def test_a_dialog_that_stays_after_the_key_is_reported(self):
+        shown = sessions.show_dialog("docs")["fingerprint"]
+        self.redraws = False
+        self.refused(sessions.answer_dialog, "docs", shown, "1", says="still there")
+        self.assertEqual(self.keys(), [["w1:p1", "1"]])
+        self.assertAlmostEqual(self.seconds, 3, delta=0.31)
 
     def test_no_dialog_to_show(self):
         self.herdr.set_screen("w1:p1", EMPTY)
