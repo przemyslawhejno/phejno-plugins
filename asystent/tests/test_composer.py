@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -75,7 +76,7 @@ class ComposerTest(unittest.TestCase):
             "indented rules": screen(PROMPT).replace(GREY, GREY + " "),
             "shell mode": screen("!\u00a0ls"),
             "past prompt between rules": screen("❯ zrób to"),
-            "question dialog": fixture("question.ansi"),
+            "question dialog": fixture("question-single.ansi"),
             "permission prompt": fixture("permission-bash.ansi"),
         }
         for name, ansi in cases.items():
@@ -85,7 +86,13 @@ class ComposerTest(unittest.TestCase):
 
 class DialogTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.question = fixture("question.ansi")
+        self.question = fixture("question-single.ansi")
+        # The capture splits words with colour codes; edits need them gone.
+        self.plain = re.sub(r"\x1b\[[0-9;]*m", "", self.question)
+
+    def edited(self, ansi: str, old: str, new: str) -> str:
+        self.assertIn(old, ansi)
+        return ansi.replace(old, new)
 
     def assert_other(self, ansi: str) -> dict:
         dialog = composer.parse_dialog(ansi)
@@ -97,10 +104,25 @@ class DialogTest(unittest.TestCase):
         self.assertRegex(dialog.pop("fingerprint"), r"^[0-9a-f]{12}$")
         self.assertEqual(dialog, {
             "kind": "question",
-            "header": "Kolor",
-            "question": "Kolor?",
-            "options": [{"key": "1", "label": "Czerwony"}, {"key": "2", "label": "Niebieski"}],
+            "header": "Wydruk",
+            "question": "Czy trasa ukryta ma być na wydruku?",
+            "options": [
+                {"key": "1", "label": "Tak, linią przerywaną (Recommended)"},
+                {"key": "2", "label": "Nie"},
+            ],
         })
+
+    def test_multi_select_and_two_questions_are_other(self) -> None:
+        multi = fixture("question-multi.ansi")
+        cases = {
+            "multi-select": multi,
+            "checkboxes under a single-select footer": self.edited(
+                re.sub(r"\x1b\[[0-9;]*m", "", multi), "space to toggle", "enter to select"),
+            "two questions": fixture("question-two.ansi"),
+        }
+        for name, ansi in cases.items():
+            with self.subTest(name):
+                self.assert_other(ansi)
 
     def test_trust_prompt_is_other(self) -> None:
         dialog = self.assert_other(fixture("trust.ansi"))
@@ -117,15 +139,14 @@ class DialogTest(unittest.TestCase):
 
     def test_doubtful_question_is_other(self) -> None:
         cases = {
-            "multi-select": ("1. Czerwony", "1. [ ] Czerwony"),
             "no enter to select": ("enter to select", "space to toggle"),
-            "not an Ask": ("Ask · Kolor", "Kolor"),
-            "numbering restarts": ("  Kolor?", "  1. Kolor?"),
+            "not an Ask": ("Ask · Wydruk", "Wydruk"),
+            "numbering restarts": ("  Czy trasa", "  1. Czy trasa"),
             "no numbered options": (". ", ") "),
         }
         for name, (old, new) in cases.items():
             with self.subTest(name):
-                self.assert_other(self.question.replace(old, new))
+                self.assert_other(self.edited(self.plain, old, new))
 
     def test_no_dialog(self) -> None:
         for ansi in ("", "\r\n\r\n", screen(PROMPT), screen("!\u00a0ls")):
@@ -136,8 +157,8 @@ class DialogTest(unittest.TestCase):
         def fingerprint(ansi: str) -> str:
             return composer.parse_dialog(ansi)["fingerprint"]
 
-        moved = self.question.replace("❯ 1.", "  1.").replace("  2. Nie", "❯ 2. Nie")
-        changed = self.question.replace("2. Niebieski", "2. Zielony")
+        moved = self.edited(self.edited(self.plain, "❯ 1.", "  1."), "  2. Nie", "❯ 2. Nie")
+        changed = self.edited(self.plain, "2. Nie", "2. Nigdy")
         self.assertEqual(fingerprint(moved), fingerprint(self.question))
         self.assertNotEqual(fingerprint(changed), fingerprint(self.question))
 
