@@ -7,11 +7,14 @@ herdr not answering and a failure, are told without one.
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import deliver
 import herdr_api
@@ -51,13 +54,14 @@ def _condition(kind: str, key: str, aid: str | None, pane: str | None, text: str
     return {"key": key, "kind": kind, "aid": aid, "pane": pane, "text": text}
 
 
-def _key(agent: dict) -> str:
-    return _session(agent) or agent["pane_id"]
+def _place(agent: dict) -> str:
+    """The session and its pane: one conversation can be resumed in two, each with its number."""
+    return f"{_session(agent) or ''}@{agent['pane_id']}"
 
 
 def _numbering(reg: dict, agent: dict) -> str:
     """Names the agent's status; herdr's number alone repeats after a restart."""
-    epoch = reg.get("sessions", {}).get(_key(agent), {}).get("epoch", 0)
+    epoch = reg.get("sessions", {}).get(_place(agent), {}).get("epoch", 0)
     return f"{epoch}:{agent.get('state_change_seq', 0)}"
 
 
@@ -77,7 +81,7 @@ def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
         pane = found["pane_id"]
         aid = next((aid for aid, session in live.items() if session is found), None)
         name = found.get("name") or found.get("terminal_title_stripped") or "unnamed"
-        key = f"blocked:{_key(found)}:{_numbering(reg, found)}"
+        key = f"blocked:{_place(found)}:{_numbering(reg, found)}"
         result.append(_condition("pane_blocked", key, aid, pane,
                                  f"{name} is stopped at a dialog in pane {pane}"))
     for aid, assignment in opened.items():
@@ -98,7 +102,8 @@ def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
                 result.append(_condition(kind, key, aid, pane, text))
         if found and _quiet_for(reg, assignment, found, now) >= QUIET_S:
             typed = _typed(assignment)
-            key = (f"quiet:{aid}:{report['seq'] if report else 0}:{_numbering(reg, found)}"
+            key = (f"quiet:{aid}:{report['seq'] if report else 0}:"
+                   f"{_place(found)}:{_numbering(reg, found)}"
                    + (f":{typed:.0f}" if typed else ""))
             last = f"its last report is {report['kind']}" if report else "it never reported"
             result.append(_condition(
@@ -138,7 +143,7 @@ def _quiet_for(reg: dict, assignment: dict, found: dict, now: float) -> float:
     if report and report["kind"] in EXPLAINED and report["time"] >= typed:
         return 0
     since = max(report["time"] if report else assignment["created"], typed)
-    seen = reg.get("sessions", {}).get(_key(found))
+    seen = reg.get("sessions", {}).get(_place(found))
     if seen and seen["stopped"] and seen["seq"] == found.get("state_change_seq", 0):
         since = max(since, seen["stopped"])
     return now - since
@@ -163,7 +168,7 @@ def _observed(reg: dict, agents: list[dict], server: str | None, now: float) -> 
         if found.get("agent") != "claude":
             continue
         seq = found.get("state_change_seq", 0)
-        known = sessions.get(_key(found))
+        known = sessions.get(_place(found))
         epoch, stopped = 0, None
         if known:
             again = seq < known["seq"] or restarted(known)
@@ -174,7 +179,7 @@ def _observed(reg: dict, agents: list[dict], server: str | None, now: float) -> 
             stopped = None
         elif stopped is None:
             stopped = now
-        sessions[_key(found)] = {"seq": seq, "epoch": epoch, "stopped": stopped,
+        sessions[_place(found)] = {"seq": seq, "epoch": epoch, "stopped": stopped,
                                  "server": server or (known and known["server"])}
     missing = {}
     for aid, assignment in reg["assignments"].items():
@@ -419,7 +424,8 @@ def _claude_gone(claude: int | None) -> bool:
 def _notify(session_id: str, body: str) -> None:
     """Straight to the desktop: herdr or the register may be what is broken."""
     try:
-        notifier.show("Asystent", body, session_id)
+        # a slot of its own: the end of the turn that the wake starts would replace it
+        notifier.show("Asystent", body, session_id, f"waiter {session_id}")
     except OSError as error:
         _log(error)
 
@@ -450,31 +456,56 @@ def _sit_out(until: float, claude: int | None) -> bool:
     return False
 
 
+@contextmanager
+def _only_sitter() -> Iterator[bool]:
+    """False when another waiter is already dealing with a failure.
+
+    The lock is on the state directory, as a full or read-only disk has no room for
+    a lock file. A directory that cannot be opened or locked stops nobody.
+    """
+    alone, directory = True, None
+    try:
+        directory = os.open(store.state_dir(), os.O_RDONLY)
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        alone = False
+    except OSError:
+        pass
+    try:
+        yield alone
+    finally:
+        if directory is not None:
+            os.close(directory)
+
+
 def _failed(session_id: str, claude: int | None, error: Exception) -> tuple[int, str] | None:
     """The result to return, or None to try again: at most one wake for it in 5 minutes."""
     _log(error)
-    reason = view.one_line(f"{type(error).__name__}: {error}", SESSION_TEXT)
-    failure = _failure(error)
-    marker = store.state_dir() / "waiter-error"
-    try:
-        stamp, _, previous = marker.read_text(encoding="utf-8").partition("\n")
-        told = float(stamp)
-    except (OSError, ValueError):
-        told, previous = 0.0, ""
-    now = store.now()
-    if previous != failure or now - told >= FORGET_FAILURE_S:
-        _notify(session_id, f"Asystent przestał pilnować sesji: {reason}")
-    elif now - told < REWAKE_S:
-        return None if _sit_out(told + REWAKE_S, claude) else LEAVE
-    try:
-        marker.write_text(f"{now}\n{failure}", encoding="utf-8")
-    except OSError:
-        # unrecorded, the next waiter would wake with it at once
-        if not _sit_out(now + REWAKE_S, claude):
-            return LEAVE
-    return 2, (f"asystent: error: the waiter failed and nothing is being watched: {reason}. "
-               f"Tell the owner and repair what it names (state directory: {store.state_dir()}, "
-               "traceback in waiter.log there); a new waiter starts when this turn ends.")
+    with _only_sitter() as alone:
+        if not alone:
+            return LEAVE  # that one will wake, or watch again
+        reason = view.one_line(f"{type(error).__name__}: {error}", SESSION_TEXT)
+        failure = _failure(error)
+        marker = store.state_dir() / "waiter-error"
+        try:
+            stamp, _, previous = marker.read_text(encoding="utf-8").partition("\n")
+            told = float(stamp)
+        except (OSError, ValueError):
+            told, previous = 0.0, ""
+        now = store.now()
+        if previous != failure or now - told >= FORGET_FAILURE_S:
+            _notify(session_id, f"Asystent przestał pilnować sesji: {reason}")
+        elif now - told < REWAKE_S:
+            return None if _sit_out(told + REWAKE_S, claude) else LEAVE
+        try:
+            marker.write_text(f"{now}\n{failure}", encoding="utf-8")
+        except OSError:
+            # unrecorded, the next waiter would wake with it at once
+            if not _sit_out(now + REWAKE_S, claude):
+                return LEAVE
+        return 2, (f"asystent: error: the waiter failed and nothing is being watched: {reason}. "
+                   f"Tell the owner and repair what it names (state directory: {store.state_dir()}, "
+                   "traceback in waiter.log there); a new waiter starts when this turn ends.")
 
 
 def wait(session_id: str, max_s: float = 28000) -> tuple[int, str]:

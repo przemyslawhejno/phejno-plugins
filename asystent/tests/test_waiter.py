@@ -67,9 +67,9 @@ class ConditionsTest(unittest.TestCase):
         conditions = waiter.conditions(reg, blocked, T0)
         self.assertEqual(
             [(c["kind"], c["aid"], c["pane"], c["key"]) for c in conditions],
-            [("pane_blocked", "A1", "w1:p1", "blocked:s1:0:7"),
-             ("pane_blocked", None, "w1:p2", "blocked:stranger:0:2"),
-             ("pane_blocked", None, "w1:p3", "blocked:w1:p3:0:3")])
+            [("pane_blocked", "A1", "w1:p1", "blocked:s1@w1:p1:0:7"),
+             ("pane_blocked", None, "w1:p2", "blocked:stranger@w1:p2:0:2"),
+             ("pane_blocked", None, "w1:p3", "blocked:@w1:p3:0:3")])
 
     def test_a_session_that_left_its_open_assignment(self):
         reg = register(assignment(), missing=missing())
@@ -94,18 +94,18 @@ class ConditionsTest(unittest.TestCase):
         for status in ("idle", "done"):
             with self.subTest(status):
                 self.assertEqual(found(reg, [agent(status=status, seq=3)]),
-                                 [("quiet", "A1", "quiet:A1:4:0:3")])
+                                 [("quiet", "A1", "quiet:A1:4:s1@w1:p1:0:3")])
                 self.assertEqual(found(reg, [agent(status=status)], T0 - 1), [])
         self.assertEqual(kinds(reg, [agent(status="working")], T0 + 9999), [])
         silent = register(assignment(age=600))
-        self.assertEqual(found(silent, [agent(status="idle")]), [("quiet", "A1", "quiet:A1:0:0:1")])
+        self.assertEqual(found(silent, [agent(status="idle")]), [("quiet", "A1", "quiet:A1:0:s1@w1:p1:0:1")])
 
     def test_quiet_counts_from_when_the_session_was_seen_to_stop(self):
         reg = register(assignment(report="progress", age=9999),
-                       sessions={"s1": {"seq": 2, "epoch": 1, "stopped": T0 - 599}})
+                       sessions={"s1@w1:p1": {"seq": 2, "epoch": 1, "stopped": T0 - 599}})
         self.assertEqual(kinds(reg, [agent(status="idle", seq=2)]), [])
         self.assertEqual(found(reg, [agent(status="idle", seq=2)], T0 + 1),
-                         [("quiet", "A1", "quiet:A1:4:1:2")])
+                         [("quiet", "A1", "quiet:A1:4:s1@w1:p1:1:2")])
 
     def test_a_report_or_an_open_question_explains_the_silence(self):
         idle = [agent(status="idle")]
@@ -130,7 +130,7 @@ class ConditionsTest(unittest.TestCase):
                     self.assertIn("quiet", kinds(reg, idle))
                     self.assertNotIn("quiet", kinds(reg, idle, T0 - 1))
         # a later delivery starts a new quiet period, even if the status never changed
-        self.assertEqual(found(reg, idle), [("quiet", "A1", "quiet:A1:4:0:1:999400")])
+        self.assertEqual(found(reg, idle), [("quiet", "A1", "quiet:A1:4:s1@w1:p1:0:1:999400")])
         # claimed and put back: nothing reached the session
         typed["state"] = "queued"
         reg = register(assignment(report="blocked", age=700, messages=[typed]))
@@ -375,6 +375,27 @@ class OccurrenceTest(WaitCase):
         self.restart()
         self.assertEqual(len(self.handled()), 1)
         self.assertEqual(self.handled(max_s=1), [])
+
+    def test_one_session_in_two_panes_is_reported_once_per_real_occurrence(self):
+        first = agent("w1:p1", status="blocked", seq=10)
+        self.agents = [first, agent("w1:p2", seq=2)]
+        self.assertEqual(len(self.handled()), 1)
+        for second in (5, 10, 15):
+            self.at(second, self.push)
+        self.assertEqual(self.handled(max_s=30), [])
+        self.agents = [first, agent("w1:p2", status="blocked", seq=3)]
+        self.assertEqual(len(self.handled()), 1)  # the other pane's own dialog
+        self.assertEqual(self.handled(max_s=30), [])
+
+    def test_a_session_stopped_in_two_panes_goes_quiet_once_and_after_ten_minutes(self):
+        store.add_event(self.new(), "progress", "testy")
+        self.clock += 3600
+        self.agents = [agent("w1:p1", status="idle", seq=2), agent("w1:p2", status="idle", seq=10)]
+        for second in range(3650, 4300, 50):
+            self.at(second, self.push)
+        self.assertIn(" quiet: ", self.handled(max_s=900)[0])
+        self.assertAlmostEqual(self.clock - T0, 4200, delta=3)
+        self.assertEqual(self.handled(max_s=60), [])
 
     def test_a_missing_session_is_looked_for_again_ten_seconds_later(self):
         self.new()
@@ -624,7 +645,7 @@ class FailureTest(WaitCase):
         self.assertIn("KeyError: 'boom", text)
         self.assertIn(str(store.state_dir()), text)
         self.assertIn("Traceback", (store.state_dir() / "waiter.log").read_text(encoding="utf-8"))
-        self.assertEqual([args[2] for args in self.notified], ["me"])
+        self.assertEqual([args[2:] for args in self.notified], [("me", "waiter me")])
         self.assertIsNone(self.watcher())
 
     def test_a_repeat_is_sat_out_and_wakes_five_minutes_after_the_last(self):
@@ -661,10 +682,49 @@ class FailureTest(WaitCase):
                 self.assertEqual(self.wait()[0], 2)
         self.assertEqual((self.clock - T0, len(self.notified)), (300, 1))
 
-    def test_a_failure_that_cannot_be_recorded_waits_before_it_wakes(self):
+    def unrecordable(self):
         store.update(lambda reg: None)
         (store.state_dir() / "waiter-error").mkdir()
+
+    def test_two_waiters_failing_together_give_one_notification_and_one_wake(self):
+        other = []
+
+        def meanwhile(*args):
+            self.notified.append(args)
+            if len(self.notified) == 1:
+                other.append(self.wait())
+
+        with self.failing(), mock.patch.object(notifier, "show", meanwhile):
+            self.assertEqual(self.wait()[0], 2)
+        self.assertEqual((other, len(self.notified)), ([(0, "")], 1))
+
+    def only_one_sits_out(self):
+        """A second waiter fails while the first one waits to wake."""
+        other = []
+        self.at(10, lambda: other.append(self.wait()))
+        self.assertEqual(self.wait()[0], 2)
+        self.assertEqual((other, len(self.notified), self.clock - T0), ([(0, "")], 1, 300))
+
+    def test_only_one_waiter_sits_out_a_repeat(self):
         with self.failing():
+            self.wait()
+            self.only_one_sits_out()
+
+    def test_only_one_waiter_sits_out_a_failure_that_cannot_be_recorded(self):
+        self.unrecordable()
+        with self.failing():
+            self.only_one_sits_out()
+
+    def test_a_state_directory_that_cannot_be_opened_still_ends_in_one_late_wake(self):
+        self.unrecordable()
+        real = os.open
+
+        def refuse(path, *args, **kwargs):
+            if path == store.state_dir():
+                raise PermissionError(13, "denied")
+            return real(path, *args, **kwargs)
+
+        with self.failing(), mock.patch.object(os, "open", refuse):
             self.assertEqual(self.wait()[0], 2)
         self.assertEqual(self.clock - T0, 300)
 

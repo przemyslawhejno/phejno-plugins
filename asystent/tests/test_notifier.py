@@ -112,11 +112,11 @@ class ChildTest(Case):
         self.addCleanup(process.kill)
         return process
 
-    def show(self, *found, session="s1", title="t", body="b"):
+    def show(self, *found, session="s1", title="t", body="b", **options):
         """Returns the pid of the child once its notification is up."""
         before = len(self.lines("notified.jsonl"))
         self.herdr.set_agents(list(found))
-        notifier.show(title, body, session)
+        notifier.show(title, body, session, **options)
         self.until(lambda: len(self.lines("notified.jsonl")) > before)
         self.child = self.lines("notified.jsonl")[before]["pid"]
         return self.child
@@ -165,6 +165,16 @@ class ChildTest(Case):
         time.sleep(0.3)
         self.assertTrue(alive(first) and alive(second))
         self.assertEqual(self.closed_by_a_child(), [])
+
+    def test_a_notification_in_its_own_slot_stays_and_still_opens_the_session(self):
+        self.desktop()
+        notice = self.show(agent("w1:p1"), slot="waiter s1")
+        turn = self.show(agent("w1:p1"))
+        time.sleep(0.3)
+        self.assertTrue(alive(notice) and alive(turn))
+        self.signal(CLICK, [["ActionInvoked", 8, "default"]])  # 7 is the notice, 8 the turn's
+        self.until(lambda: not alive(notice) and not alive(turn))
+        self.assertEqual(self.focused(), ["w1:p1", "w1:p1"])
 
     def test_text_arrives_as_text_with_the_action(self):
         self.desktop()
