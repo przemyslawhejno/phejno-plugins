@@ -21,3 +21,8 @@ Owner replied "ok" to the summary of R19-R19e and its exceptions; the spec as a 
 
 ## 2026-12-30 spec approved
 Owner: "zatwierdzam specyfikację, przygotuj plan". Covers the four proposals named in the message: dialogs (R8), relayed approvals (R6, R6a), adoption only of named sessions (R5), limit of 5 (R16). The plan still needs its own approval before code.
+
+## 2026-12-30 spikes and plan
+Spikes done in a throwaway herdr session, since deleted: research/spikes.md. Findings that shaped the plan: `agent prompt` submits onto a draft (guard needed); a fresh session may keep the text unsent (retry Enter only); a `Stop` hook with `asyncRewake` wakes the session, also after compaction.
+Ruling: waking by `asyncRewake` instead of the Monitor tool — re-arms itself at each turn end, observed to survive `/compact`.
+Plan and ledger written, `ledger.py check` passes. Independent plan review dispatched on opus medium (types into live sessions).

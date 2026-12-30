@@ -1,0 +1,563 @@
+{
+  "schema": 2,
+  "prior_art": "done",
+  "mode": "gated",
+  "ui": false,
+  "checks": [
+    "python3 -m unittest discover tech-lead/tests",
+    "python3 -m unittest discover status-report/tests"
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "text": "From a request in plain words the assistant picks the project and either a running session that already owns the topic or a new one, and say"
+    },
+    {
+      "id": "R2",
+      "text": "A new session opens in a new tab of the project's herdr workspace (created when missing), without taking focus, under a readable unique agen"
+    },
+    {
+      "id": "R3",
+      "text": "Work that needs planning is started with `/tech-lead:run`; a small, clear change is given directly, without `tech-lead`. [lead's call]"
+    },
+    {
+      "id": "R4",
+      "text": "Every assignment has a brief file: the owner's words verbatim; the assistant's reading, marked as such; out of scope; the approved requireme"
+    },
+    {
+      "id": "R5",
+      "text": "Running sessions can be adopted: the assistant sends the reporting rules and asks for the current state. Nothing is restarted. `/asystent:st"
+    },
+    {
+      "id": "R6",
+      "text": "The content goes in a file; only a constant one-line doorbell naming the assignment and the file is typed. One exception: the owner's approv"
+    },
+    {
+      "id": "R6a",
+      "text": "The assistant never presents itself as the owner. When a session or its permission check does not accept a relayed approval, that step goes"
+    },
+    {
+      "id": "R7",
+      "text": "Before typing, the script checks the pane: not `blocked`, input field recognised and empty (dim suggestions count as empty). Otherwise nothi"
+    },
+    {
+      "id": "R8",
+      "text": "Dialogs in other sessions. [lead's call] A question with choices is shown to the owner in the assistant's session, and the assistant enters"
+    },
+    {
+      "id": "R8a",
+      "text": "New sessions start in the permission mode the owner normally uses, never a looser one. [lead's call]"
+    },
+    {
+      "id": "R9",
+      "text": "A delivered message counts as received only after the session acknowledges it with a report line."
+    },
+    {
+      "id": "R10",
+      "text": "A session reports with one command given by absolute path, so it needs no plugin: `progress`, `question`, `blocked`, `paused` (with what it"
+    },
+    {
+      "id": "R11",
+      "text": "A delegated session sends its questions as reports, with options and a recommendation, instead of opening a dialog, and goes on with work th"
+    },
+    {
+      "id": "R12",
+      "text": "`done` needs evidence: a commit, a release tag, a test log or a file. The assistant checks that it exists before telling the owner."
+    },
+    {
+      "id": "R13",
+      "text": "A watcher outside the model follows herdr events and the events file, and wakes the assistant only for: a question, blocked, done or failed"
+    },
+    {
+      "id": "R14",
+      "text": "Events are kept until acknowledged, so an interrupted turn loses none. After reconnecting, the watcher compares the current state instead of"
+    },
+    {
+      "id": "R15",
+      "text": "When the watcher dies the owner is not left without notice: the turn-end hook reminds the assistant to restart it."
+    },
+    {
+      "id": "R16",
+      "text": "Before heavy work is started or released, the assistant checks machine load, power and the project's own rules (`docs/watch.md` and the boar"
+    },
+    {
+      "id": "R17",
+      "text": "When two sessions touch the same files or wait for each other, the assistant tells both and records the order."
+    },
+    {
+      "id": "R18",
+      "text": "The assistant settles technical matters by the recommended option, records them and lists them in the next summary. The exceptions in R19c g"
+    },
+    {
+      "id": "R19",
+      "text": "Approved requirements carry the work to release (owner, 2026-12-30: \"chce ustalic wymagania a jak zatwierdzimy to do samego wydania kontrolu"
+    },
+    {
+      "id": "R19a",
+      "text": "For a small change the assistant repeats its reading in one or two sentences; the owner's yes is the approval."
+    },
+    {
+      "id": "R19b",
+      "text": "It releases only when the project's own release gate and tests are green. A red result is fixed and rerun by the session, never waived."
+    },
+    {
+      "id": "R19c",
+      "text": "The work returns to the owner before release only when a requirement has to change or cannot be met, when it would spend money, delete data"
+    },
+    {
+      "id": "R19d",
+      "text": "After each release the owner gets a short note: what changed against the approved requirements, decisions taken on the way, evidence, and ho"
+    },
+    {
+      "id": "R19e",
+      "text": "Adopted sessions keep the permissions the owner gave them; the new rule covers them only after their requirements are confirmed with the own"
+    },
+    {
+      "id": "R20",
+      "text": "An approval covers only the requirements it was given for. It is never inferred, widened or carried over to another assignment."
+    },
+    {
+      "id": "R21",
+      "text": "What the owner types directly in a worker's session is valid and wins; the session reports the change to the assistant."
+    },
+    {
+      "id": "R22",
+      "text": "Questions come one at a time, most blocking first, each understandable on its own, with a recommendation."
+    },
+    {
+      "id": "R23",
+      "text": "\"Jaki progress?\" gives one table for all sessions: goal, stage, what it waits for, open questions. It is built from the register, reports an"
+    },
+    {
+      "id": "R24",
+      "text": "A herdr notification is sent only when something needs the owner."
+    },
+    {
+      "id": "R25",
+      "text": "Each pane shows its assignment and stage in herdr's sidebar."
+    },
+    {
+      "id": "R26",
+      "text": "The register is the source of truth and is rebuilt into the conversation after a restart or compaction, reconciled with the sessions that re"
+    },
+    {
+      "id": "R27",
+      "text": "Only one assistant session is active; a second one starts read-only."
+    }
+  ],
+  "done": [],
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Store: register, events, messages",
+      "depends_on": [],
+      "files": [
+        "asystent/scripts/store.py",
+        "asystent/tests/test_store.py"
+      ],
+      "covers": [
+        "R4",
+        "R14",
+        "R20",
+        "R26"
+      ],
+      "acceptance": [
+        "Concurrent reports are all kept with unique sequence numbers",
+        "No approval without the owner's words"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_store.py'"
+      ],
+      "model": "sonnet",
+      "effort": "low",
+      "reason": "Exact interface and tests, one module",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 2,
+      "title": "Reading a pane: composer and dialogs",
+      "depends_on": [],
+      "files": [
+        "asystent/scripts/composer.py",
+        "asystent/tests/test_composer.py",
+        "asystent/tests/fixtures/"
+      ],
+      "covers": [
+        "R7",
+        "R8"
+      ],
+      "acceptance": [
+        "Draft, suggestion and unknown are told apart",
+        "Only plain question dialogs are recognised as answerable"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_composer.py'"
+      ],
+      "model": "sonnet",
+      "effort": "low",
+      "reason": "Pure text parsing against listed fixtures",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 3,
+      "title": "herdr client and test fake",
+      "depends_on": [],
+      "files": [
+        "asystent/scripts/herdr_api.py",
+        "asystent/tests/helpers.py",
+        "asystent/tests/test_herdr_api.py"
+      ],
+      "covers": [
+        "R13",
+        "R24",
+        "R25"
+      ],
+      "acceptance": [
+        "CLI errors carry their code",
+        "Pushed events are received, a closed socket is reported"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_herdr_api.py'"
+      ],
+      "model": "sonnet",
+      "effort": "low",
+      "reason": "Thin wrapper with a precise interface",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 4,
+      "title": "Delivery with guard and queue",
+      "depends_on": [
+        1,
+        2,
+        3
+      ],
+      "files": [
+        "asystent/scripts/deliver.py",
+        "asystent/tests/test_deliver.py"
+      ],
+      "covers": [
+        "R6",
+        "R7",
+        "R9"
+      ],
+      "acceptance": [
+        "Nothing is typed over a draft, dialog or unknown screen",
+        "A stalled prompt gets Enter only, never the text twice"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_deliver.py'"
+      ],
+      "model": "sonnet",
+      "effort": "high",
+      "reason": "Types into live sessions and relays approvals: security risk, one level up",
+      "kind": "code",
+      "risk": [
+        "security"
+      ],
+      "experts": [
+        "security"
+      ],
+      "replaces": []
+    },
+    {
+      "id": 5,
+      "title": "Progress table and digest",
+      "depends_on": [
+        1,
+        3
+      ],
+      "files": [
+        "asystent/scripts/view.py",
+        "asystent/tests/test_view.py"
+      ],
+      "covers": [
+        "R5",
+        "R16",
+        "R23",
+        "R26"
+      ],
+      "acceptance": [
+        "Table as in the spec, unadopted and stale sessions marked",
+        "Digest under 6000 characters"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_view.py'"
+      ],
+      "model": "sonnet",
+      "effort": "low",
+      "reason": "Formatting from given data",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 6,
+      "title": "Waiter",
+      "depends_on": [
+        1,
+        3,
+        4
+      ],
+      "files": [
+        "asystent/scripts/waiter.py",
+        "asystent/tests/test_waiter.py"
+      ],
+      "covers": [
+        "R13",
+        "R14",
+        "R15"
+      ],
+      "acceptance": [
+        "Wakes only for the listed conditions, once each",
+        "Events left by a dead waiter are reported by the next"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_waiter.py'"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Concurrency, socket and time rules across modules",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 7,
+      "title": "Sessions and dialogs",
+      "depends_on": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "files": [
+        "asystent/scripts/sessions.py",
+        "asystent/tests/test_sessions.py"
+      ],
+      "covers": [
+        "R2",
+        "R5",
+        "R8",
+        "R8a",
+        "R16"
+      ],
+      "acceptance": [
+        "Permission and trust prompts are always refused",
+        "A changed dialog is not answered"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_sessions.py'"
+      ],
+      "model": "sonnet",
+      "effort": "high",
+      "reason": "Answers dialogs in other sessions: security risk, one level up",
+      "kind": "code",
+      "risk": [
+        "security"
+      ],
+      "experts": [
+        "security"
+      ],
+      "replaces": []
+    },
+    {
+      "id": 8,
+      "title": "Command line, hooks, packaging",
+      "depends_on": [
+        5,
+        6,
+        7
+      ],
+      "files": [
+        "asystent/scripts/asystent.py",
+        "asystent/hooks/hooks.json",
+        "asystent/.claude-plugin/plugin.json",
+        "asystent/tests/test_cli.py",
+        "asystent/tests/test_packaging.py",
+        ".claude-plugin/marketplace.json"
+      ],
+      "covers": [
+        "R10",
+        "R12",
+        "R15",
+        "R26",
+        "R27"
+      ],
+      "acceptance": [
+        "Hooks are silent and leave no files outside the assistant's pane",
+        "Assistant commands work only from the assistant's pane"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Integrates every module",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 9,
+      "title": "Skill, command, brief template",
+      "depends_on": [
+        8
+      ],
+      "files": [
+        "asystent/skills/asystent/",
+        "asystent/commands/start.md",
+        "asystent/README.md",
+        "asystent/tests/test_skill_docs.py",
+        "README.md"
+      ],
+      "covers": [
+        "R1",
+        "R3",
+        "R4",
+        "R6a",
+        "R11",
+        "R12",
+        "R16",
+        "R17",
+        "R18",
+        "R19",
+        "R19a",
+        "R19b",
+        "R19c",
+        "R19d",
+        "R19e",
+        "R20",
+        "R21",
+        "R22",
+        "R23",
+        "R24"
+      ],
+      "acceptance": [
+        "Every listed rule is stated once",
+        "Every command named exists"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_skill_docs.py'"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Turns many rules into short instructions",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 10,
+      "title": "herdr plugin: key and popup",
+      "depends_on": [
+        9
+      ],
+      "files": [
+        "asystent/herdr-plugin.toml",
+        "asystent/tests/test_herdr_plugin.py",
+        "asystent/README.md"
+      ],
+      "covers": [
+        "R25"
+      ],
+      "acceptance": [
+        "Links in a throwaway herdr session; action and popup open"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests -p 'test_herdr_plugin.py'"
+      ],
+      "model": "sonnet",
+      "effort": "low",
+      "reason": "Small manifest from documented format",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 11,
+      "title": "End-to-end check with real sessions",
+      "depends_on": [
+        10
+      ],
+      "files": [
+        "asystent/tests/e2e/"
+      ],
+      "covers": [
+        "R3",
+        "R5",
+        "R6",
+        "R7",
+        "R8",
+        "R9",
+        "R10",
+        "R11",
+        "R13",
+        "R26"
+      ],
+      "acceptance": [
+        "Every scenario prints PASS"
+      ],
+      "verify": [
+        "bash asystent/tests/e2e/run.sh"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Real processes, timing and cleanup",
+      "kind": "code",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    },
+    {
+      "id": 12,
+      "title": "Hygiene pass",
+      "depends_on": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "files": [
+        "asystent/"
+      ],
+      "covers": [],
+      "acceptance": [
+        "Suite green, no suite regression"
+      ],
+      "verify": [
+        "python3 -m unittest discover asystent/tests",
+        "python3 -m unittest discover tech-lead/tests",
+        "python3 -m unittest discover status-report/tests"
+      ],
+      "model": "sonnet",
+      "effort": "medium",
+      "reason": "Required hygiene task",
+      "kind": "hygiene",
+      "risk": [],
+      "experts": [],
+      "replaces": []
+    }
+  ]
+}
