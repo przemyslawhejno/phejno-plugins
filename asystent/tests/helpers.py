@@ -73,6 +73,7 @@ class FakeHerdr:
         self.env = {"HERDR_BIN_PATH": str(binary), "HERDR_SOCKET_PATH": self.socket_path}
         self.subscriptions = []
         self.subscribe_error = None
+        self.missing_panes = set()
         self._clients = []
         self._joined = threading.Condition()
         self._server = socket.socket(socket.AF_UNIX)
@@ -124,11 +125,20 @@ class FakeHerdr:
             except OSError:
                 return
             request = json.loads(client.makefile("rb").readline())
-            self.subscriptions.append(request["params"]["subscriptions"])
+            subscriptions = request["params"]["subscriptions"]
+            self.subscriptions.append(subscriptions)
+            missing = [s["pane_id"] for s in subscriptions if s.get("pane_id") in self.missing_panes]
             if self.subscribe_error:
-                reply = {"id": request["id"], "error": {"code": self.subscribe_error}}
+                error = {"code": self.subscribe_error}
+            elif missing:
+                error = {"code": "pane_not_found", "message": f"pane {missing[0]} not found"}
             else:
-                reply = {"id": request["id"], "result": {"type": "subscription_started"}}
+                error = None
+            if error:
+                client.sendall(json.dumps({"id": request["id"], "error": error}).encode() + b"\n")
+                client.close()
+                continue
+            reply = {"id": request["id"], "result": {"type": "subscription_started"}}
             with self._joined:
                 client.sendall(json.dumps(reply).encode() + b"\n")
                 self._clients.append(client)

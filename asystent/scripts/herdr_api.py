@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -117,6 +118,20 @@ class Events:
         path = os.environ.get("HERDR_SOCKET_PATH") or str(
             Path.home() / ".config" / "herdr" / "herdr.sock"
         )
+        panes = list(dict.fromkeys(pane_ids))
+        while True:
+            try:
+                self._subscribe(path, panes)
+                return
+            except HerdrError as exc:
+                self.close()
+                # One closed pane rejects the whole request.
+                gone = re.search(r"pane (\S+) not found", str(exc))
+                if exc.code != "pane_not_found" or not gone or gone[1] not in panes:
+                    raise
+                panes.remove(gone[1])
+
+    def _subscribe(self, path: str, pane_ids: list[str]) -> None:
         subscriptions = [
             {"type": "pane.agent_status_changed", "pane_id": pane_id} for pane_id in pane_ids
         ] + [{"type": f"pane.{kind}"} for kind in PANE_EVENTS]
@@ -129,16 +144,12 @@ class Events:
             self._socket.connect(path)
             self._socket.sendall(json.dumps(request).encode() + b"\n")
             reply = self._line(time.monotonic() + 10)
-            if reply is None:
-                raise HerdrError("events_closed", "no answer to the subscription")
-            if "result" not in json.loads(reply):
-                raise _from_reply(reply.decode("utf-8", "replace"))
         except OSError as exc:
-            self.close()
             raise HerdrError("events_closed", str(exc)) from None
-        except HerdrError:
-            self.close()
-            raise
+        if reply is None:
+            raise HerdrError("events_closed", "no answer to the subscription")
+        if "result" not in json.loads(reply):
+            raise _from_reply(reply.decode("utf-8", "replace"))
 
     def _line(self, deadline: float) -> bytes | None:
         while b"\n" not in self._buffer:
@@ -157,7 +168,15 @@ class Events:
 
     def next(self, timeout: float) -> dict | None:
         line = self._line(time.monotonic() + timeout)
-        return None if line is None else json.loads(line)
+        if line is None:
+            return None
+        event = json.loads(line)
+        # herdr mixes `pane.agent_status_changed` with `pane_created`, and nests some ids.
+        event["event"] = re.sub(r"^pane_", "pane.", event["event"])
+        data = event.get("data", {})
+        if "pane_id" not in data and "pane" in data:
+            data["pane_id"] = data["pane"]["pane_id"]
+        return event
 
     def close(self) -> None:
         self._socket.close()

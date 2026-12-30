@@ -132,14 +132,36 @@ class EventsTest(FakeCase):
              + [{"type": f"pane.{kind}"} for kind in
                 ("created", "agent_detected", "closed", "exited", "moved", "focused")]],
         )
-        first = {"event": "pane.agent_status_changed", "data": {"agent_status": "blocked"}}
-        second = {"event": "pane_closed", "data": {"pane_id": "w1:p1"}}
+        first = {"event": "pane.agent_status_changed",
+                 "data": {"pane_id": "w1:p1", "agent_status": "blocked"}}
+        second = {"event": "pane.closed", "data": {"pane_id": "w1:p1"}}
         self.herdr.push_event(first)
         self.herdr.push_event(second)
         self.assertEqual(events.next(1), first)
         self.assertEqual(events.next(0), second)
         self.assertIsNone(events.next(0))
         self.assertIsNone(events.next(0.02))
+
+    def test_lifecycle_events_are_normalised(self):
+        events = Events([])
+        self.addCleanup(events.close)
+        for sent, data, name in (
+            ("pane_agent_detected", {"pane_id": "w1:p1"}, "pane.agent_detected"),
+            ("pane_created", {"pane": {"pane_id": "w1:p2"}}, "pane.created"),
+        ):
+            self.herdr.push_event({"event": sent, "data": data})
+            received = events.next(1)
+            self.assertEqual(received["event"], name)
+            self.assertEqual(received["data"]["pane_id"], data.get("pane_id", "w1:p2"))
+
+    def test_missing_panes_are_dropped(self):
+        self.herdr.missing_panes = {"w9:p1", "w9:p10"}
+        events = Events(["w9:p1", "w1:p1", "w9:p10"])
+        self.addCleanup(events.close)
+        panes = [[s["pane_id"] for s in sent if "pane_id" in s] for sent in self.herdr.subscriptions]
+        self.assertEqual(panes, [["w9:p1", "w1:p1", "w9:p10"], ["w1:p1", "w9:p10"], ["w1:p1"]])
+        self.herdr.push_event({"event": "pane_focused", "data": {"pane_id": "w1:p1"}})
+        self.assertEqual(events.next(1)["event"], "pane.focused")
 
     def test_closed_socket_raises(self):
         events = Events([])
@@ -150,10 +172,11 @@ class EventsTest(FakeCase):
         self.assertEqual(raised.exception.code, "events_closed")
 
     def test_refused_subscription(self):
-        self.herdr.subscribe_error = "pane_not_found"
+        self.herdr.subscribe_error = "invalid_request"
         with self.assertRaises(HerdrError) as raised:
             Events(["w9:p9"])
-        self.assertEqual(raised.exception.code, "pane_not_found")
+        self.assertEqual(raised.exception.code, "invalid_request")
+        self.assertEqual(len(self.herdr.subscriptions), 1)
 
     def test_no_server(self):
         os.environ["HERDR_SOCKET_PATH"] = str(self.herdr.root / "absent.sock")
