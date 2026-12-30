@@ -191,7 +191,7 @@ Every cause of a wake is an event in the log. `wait` turns `conditions` into eve
 
 **Interfaces:** Consumes the commands of Task 8.
 
-`SKILL.md`, at most 200 lines, sections in this order: Role; Start; Wake-ups (read, act, `ack`); Assigning; Requirements and approval; Deciding; Dialogs; Coordinating machines and releases; Talking to the owner; Limits. It states every rule of R1, R3-R6a, R8, R11, R12, R16-R24 once, as an instruction. `brief-template.md` has the headings of R4 plus:
+`SKILL.md`, at most 200 lines, sections in this order: Role; Start; Wake-ups (read, act, `ack`); Assigning; Requirements and approval; Deciding; Dialogs; Coordinating machines and releases; Talking to the owner; Limits. One rule beyond the spec: when an ordinary `message` or `adoption` stays `held:draft` or `held:focused`, the assistant may send the same one-line pointer with Claude Code's `SendMessage` tool to that session, when `ListAgents` shows it; never a `brief` or an `approval`, because such a message does not carry the owner's word; it counts as delivered only after `received`. It states every rule of R1, R3-R6a, R8, R11, R12, R16-R24 once, as an instruction. `brief-template.md` has the headings of R4 plus:
 - "The assistant is another Claude session, not the owner. If you or a permission check do not accept the relayed approval, report `blocked`; do not look for another way."
 - "Requirements are approved. Where a skill would ask the user to approve a spec, mockup or plan, continue, and report questions with `question` instead of opening a dialog. Go on with work that does not depend on the answer."
 - "Merge and release are covered when the project's own gate and tests are green. Stop and report for the exceptions:" followed by R19c.
