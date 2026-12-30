@@ -9,7 +9,6 @@ import fcntl
 import re
 import time
 import unicodedata
-from typing import Callable
 
 import composer
 import herdr_api
@@ -79,12 +78,21 @@ def flush(aid: str) -> str:
         return "held:unknown"
 
 
-def flush_all(before_each: Callable[[], None] = lambda: None) -> dict[str, str]:
+def flush_all(before_each=lambda: None) -> dict[str, str]:
     results = {}
     for aid, assignment in store.load()["assignments"].items():
-        if _next(assignment) is not None:
-            before_each()
+        message = _next(assignment)
+        if message is None:
+            continue
+        before_each()
+        try:
             results[aid] = flush(aid)
+        except Exception as error:  # one broken delivery must not stop the others
+            results[aid] = "held:unknown"
+            store.add_event(
+                aid, "undelivered",
+                f"message {message['n']} ({message['kind']}) could not be delivered: "
+                f"{type(error).__name__}: {error}", key=f"undelivered:{aid}:{message['n']}")
     return results
 
 

@@ -11,6 +11,7 @@ from helpers import FakeHerdr, composer_screen
 
 import deliver
 import herdr_api
+import notifier
 import store
 import waiter
 
@@ -45,6 +46,10 @@ def found(reg, agents, now=T0):
     return [(c["kind"], c["aid"], c["key"]) for c in waiter.conditions(reg, agents, now)]
 
 
+def missing(session="s1", since=T0 - 10, episode=50):
+    return {"A1": {"session": session, "server": None, "since": since, "episode": episode}}
+
+
 def kinds(reg, agents, now=T0):
     return [c["kind"] for c in waiter.conditions(reg, agents, now)]
 
@@ -62,15 +67,21 @@ class ConditionsTest(unittest.TestCase):
         conditions = waiter.conditions(reg, blocked, T0)
         self.assertEqual(
             [(c["kind"], c["aid"], c["pane"], c["key"]) for c in conditions],
-            [("pane_blocked", "A1", "w1:p1", "blocked:s1:7"),
-             ("pane_blocked", None, "w1:p2", "blocked:stranger:2"),
-             ("pane_blocked", None, "w1:p3", "blocked:w1:p3:3")])
+            [("pane_blocked", "A1", "w1:p1", "blocked:s1:0:7"),
+             ("pane_blocked", None, "w1:p2", "blocked:stranger:0:2"),
+             ("pane_blocked", None, "w1:p3", "blocked:w1:p3:0:3")])
 
     def test_a_session_that_left_its_open_assignment(self):
-        reg = register(assignment())
-        self.assertEqual(found(reg, []), [("pane_closed", "A1", "gone:A1:s1")])
-        self.assertEqual(found(reg, [agent(session="new")]), [("changed", "A1", "gone:A1:s1")])
+        reg = register(assignment(), missing=missing())
+        gone = "gone:A1:s1:50"
+        self.assertEqual(found(reg, []), [("pane_closed", "A1", gone)])
+        self.assertEqual(found(reg, [agent(session="new")]), [("changed", "A1", gone)])
         self.assertEqual(found(reg, [agent(pane="w9:p9")]), [])  # moved, not gone
+
+    def test_a_session_is_gone_only_after_being_missed_ten_seconds_apart(self):
+        for record in ({}, missing(since=T0 - 9), missing(session="earlier")):
+            with self.subTest(record):
+                self.assertEqual(found(register(assignment(), missing=record), []), [])
 
     def test_closed_and_not_yet_bound_assignments_are_never_reported_gone(self):
         reg = register(assignment(state="closed", report="progress", age=9999),
@@ -83,17 +94,18 @@ class ConditionsTest(unittest.TestCase):
         for status in ("idle", "done"):
             with self.subTest(status):
                 self.assertEqual(found(reg, [agent(status=status, seq=3)]),
-                                 [("quiet", "A1", "quiet:A1:4:3")])
+                                 [("quiet", "A1", "quiet:A1:4:0:3")])
                 self.assertEqual(found(reg, [agent(status=status)], T0 - 1), [])
         self.assertEqual(kinds(reg, [agent(status="working")], T0 + 9999), [])
         silent = register(assignment(age=600))
-        self.assertEqual(found(silent, [agent(status="idle")]), [("quiet", "A1", "quiet:A1:0:1")])
+        self.assertEqual(found(silent, [agent(status="idle")]), [("quiet", "A1", "quiet:A1:0:0:1")])
 
     def test_quiet_counts_from_when_the_session_was_seen_to_stop(self):
         reg = register(assignment(report="progress", age=9999),
-                       idle_since={"s1": {"seq": 2, "time": T0 - 599}})
+                       sessions={"s1": {"seq": 2, "epoch": 1, "stopped": T0 - 599}})
         self.assertEqual(kinds(reg, [agent(status="idle", seq=2)]), [])
-        self.assertEqual(kinds(reg, [agent(status="idle", seq=2)], T0 + 1), ["quiet"])
+        self.assertEqual(found(reg, [agent(status="idle", seq=2)], T0 + 1),
+                         [("quiet", "A1", "quiet:A1:4:1:2")])
 
     def test_a_report_or_an_open_question_explains_the_silence(self):
         idle = [agent(status="idle")]
@@ -107,6 +119,27 @@ class ConditionsTest(unittest.TestCase):
         asked["questions"][0]["answered_at"] = T0
         self.assertEqual(kinds(register(asked), idle), ["quiet"])
 
+    def test_a_report_explains_nothing_that_was_typed_after_it(self):
+        idle = [agent(status="idle")]
+        for report in ("blocked", "paused", "done", "failed"):
+            for state in ("sending", "sent", "received"):
+                with self.subTest(report=report, state=state):
+                    typed = {"n": 1, "kind": "message", "state": state,
+                             "queued_at": T0 - 600, "typed_at": T0 - 600}
+                    reg = register(assignment(report=report, age=700, messages=[typed]))
+                    self.assertIn("quiet", kinds(reg, idle))
+                    self.assertNotIn("quiet", kinds(reg, idle, T0 - 1))
+        # a later delivery starts a new quiet period, even if the status never changed
+        self.assertEqual(found(reg, idle), [("quiet", "A1", "quiet:A1:4:0:1:999400")])
+        # claimed and put back: nothing reached the session
+        typed["state"] = "queued"
+        reg = register(assignment(report="blocked", age=700, messages=[typed]))
+        self.assertNotIn("quiet", kinds(reg, idle))
+
+    def test_nothing_is_said_about_a_pane_whose_claude_has_no_session_id_yet(self):
+        reg = register(assignment(), missing=missing())
+        self.assertEqual(found(reg, [agent(session=None)]), [])
+
     def test_a_pause_is_checked_every_full_hour(self):
         reg = register(assignment(state="waiting", report="paused", age=3599))
         self.assertEqual(found(reg, [agent()]), [])
@@ -118,6 +151,12 @@ class ConditionsTest(unittest.TestCase):
         reg = register(assignment(messages=[queued]),
                        assignment(state="closed", messages=[queued]))
         self.assertEqual(found(reg, [agent()]), [("undelivered", "A1", "undelivered:A1:2")])
+
+    def test_without_an_answer_from_herdr_only_the_register_is_judged(self):
+        queued = {"n": 1, "kind": "message", "state": "queued", "queued_at": T0 - 901}
+        reg = register(assignment(report="paused", age=3600, messages=[queued]),
+                       assignment(report="progress", age=9999), missing=missing())
+        self.assertEqual(kinds(reg, None), ["pause_check", "undelivered"])
 
 
 def event(seq, kind, woken_at=None):
@@ -176,12 +215,14 @@ class WaitCase(unittest.TestCase):
             (self.proc / str(pid) / "stat").write_text(f"{pid} ({name}) S {parent} 1\n")
         self.clock = T0
         self.agents, self.screens, self.typed, self.script = [], {}, [], []
+        self.notified = []
         self.real_pause = waiter.pause
         for patcher in (
             mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": tmp.name + "/state"}),
             mock.patch.object(store, "now", lambda: self.clock),
             mock.patch.object(waiter, "PROC", self.proc),
             mock.patch.object(waiter, "pause", self.pause),
+            mock.patch.object(notifier, "show", lambda *args: self.notified.append(args)),
             mock.patch.object(deliver, "sleep", lambda seconds: None),
             mock.patch.object(herdr_api, "agents", lambda: list(self.agents)),
             mock.patch.object(herdr_api, "screen", lambda pane: self.screens[pane]),
@@ -305,6 +346,111 @@ class WakeTest(WaitCase):
         self.assertAlmostEqual(self.clock - T0 - 3600, 605, delta=3)
 
 
+class OccurrenceTest(WaitCase):
+    def handled(self, **wait):
+        """Wakes, acknowledges, and returns the lines of the wake."""
+        lines = self.wait(**wait)[1].splitlines()[1:]
+        if lines:
+            store.ack(store.unacked()[-1]["seq"])
+        return lines
+
+    def restart(self):
+        """A new herdr server creates its socket anew."""
+        os.utime(self.herdr.socket_path, ns=(1, 1))
+
+    def blocked(self):
+        self.agents = [agent(status="blocked", seq=3)]
+
+    def test_a_new_block_after_herdr_numbers_from_the_start_again(self):
+        self.blocked()
+        self.assertEqual(len(self.handled()), 1)
+        self.agents = [agent(seq=1)]
+        self.assertEqual(self.handled(max_s=1), [])
+        self.blocked()
+        self.assertEqual(len(self.handled()), 1)
+
+    def test_a_restart_that_no_waiter_saw_a_lower_number_after(self):
+        self.blocked()
+        self.handled()
+        self.restart()
+        self.assertEqual(len(self.handled()), 1)
+        self.assertEqual(self.handled(max_s=1), [])
+
+    def test_a_missing_session_is_looked_for_again_ten_seconds_later(self):
+        self.new()
+        self.agents = [agent()]
+
+        def leave():
+            self.agents = []
+            self.push("pane_closed")
+
+        self.at(3, leave)
+        self.assertIn(" pane_closed: ", self.handled()[0])
+        self.assertTrue(13 <= self.clock - T0 <= 15, self.clock - T0)
+
+    def test_a_session_listed_late_is_not_closed(self):
+        self.new()
+        self.at(5, lambda: setattr(self, "agents", [agent()]))
+        self.at(5, lambda: self.push("pane.agent_detected"))
+        self.assertEqual(self.handled(max_s=40), [])
+
+    def test_a_restarted_herdr_gets_its_ten_seconds_again(self):
+        self.new()
+        self.assertEqual(self.handled(max_s=5), [])  # missed once
+        self.clock += 100
+        self.restart()
+        self.at(110, lambda: setattr(self, "agents", [agent()]))
+        self.at(110, lambda: self.push("pane.agent_detected"))
+        self.assertEqual(self.handled(max_s=40), [])
+
+    def test_each_time_a_session_leaves_is_reported_once(self):
+        self.new()
+        self.assertEqual(len(self.handled()), 1)
+        self.restart()
+        self.assertEqual(self.handled(max_s=30), [])  # the same absence
+        self.agents = [agent()]
+        self.assertEqual(self.handled(max_s=1), [])
+        self.agents = []
+        self.assertEqual(len(self.handled()), 1)
+
+
+class HerdrDownTest(WaitCase):
+    def setUp(self):
+        super().setUp()
+        self.down = True
+        patcher = mock.patch.object(herdr_api, "agents", self.listing)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def listing(self):
+        if self.down:
+            raise herdr_api.HerdrError("timeout")
+        return list(self.agents)
+
+    def test_two_minutes_without_herdr_wake_and_notify_then_hourly(self):
+        code, text = self.wait(max_s=1000)
+        self.assertEqual(code, 2)
+        self.assertIn("error: herdr has not answered for 2 minutes (timeout)", text)
+        self.assertTrue(120 <= self.clock - T0 <= 135, self.clock - T0)
+        self.assertEqual([args[2] for args in self.notified], ["me"])
+        self.assertIn("herdr still does not answer", self.wait(max_s=30)[1])
+        self.assertEqual(len(self.notified), 1)
+        self.clock += 3600
+        self.assertIn("error: herdr has not answered", self.wait()[1])
+        self.assertEqual(len(self.notified), 2)
+
+    def test_a_short_absence_is_forgotten(self):
+        self.at(100, lambda: setattr(self, "down", False))
+        self.assertNotIn("herdr", self.wait(max_s=200)[1])
+        self.assertEqual(self.notified, [])
+        self.assertIsNone(store.load()["herdr_down"])
+
+    def test_messages_still_fall_overdue(self):
+        store.add_message(self.new(), "message", "x")
+        self.clock += 901
+        self.assertIn(" undelivered: ", self.wait(max_s=30)[1])
+
+
 class OneWaiterTest(WaitCase):
     def test_a_second_waiter_of_the_same_session_leaves(self):
         second = []
@@ -331,6 +477,8 @@ class OneWaiterTest(WaitCase):
 
     def test_another_session_than_the_assistant_never_watches(self):
         self.assertEqual(self.wait("worker"), (0, ""))
+        store.update(lambda reg: reg.update(assistant=None))
+        self.assertEqual(self.wait(), (0, ""))
         self.assertIsNone(self.watcher())
 
     def test_the_beat_is_written_every_fifteen_seconds(self):
@@ -396,6 +544,28 @@ class DeliveryAndSocketTest(WaitCase):
                 self.wait(max_s=10)
                 self.assertEqual([second for second, _ in self.typed], [4])
 
+    def test_one_failing_delivery_stops_neither_the_others_nor_the_wake(self):
+        def flush(aid):
+            if aid == "A1":
+                raise OSError("no lock")
+            self.typed.append((self.clock - T0, aid))
+            return "sent"
+
+        for _ in range(2):
+            store.add_message(self.new(), "message", "x")
+        self.agents = [agent()]
+        with mock.patch.object(deliver, "flush", flush):
+            text = self.wait()[1]
+        self.assertIn("A1 session docs undelivered: message 1 (message) could not be "
+                      "delivered: OSError: no lock", text)
+        self.assertEqual(self.typed, [(0, "A2")])
+
+    def test_reports_wake_before_any_delivery_is_tried(self):
+        self.queue(EMPTY)
+        store.add_event("A1", "done", "gotowe")
+        self.assertIn(" done: ", self.wait()[1])
+        self.assertEqual(self.typed, [])
+
     def test_a_new_pane_is_subscribed(self):
         self.agents = [agent()]
 
@@ -442,23 +612,82 @@ class DeliveryAndSocketTest(WaitCase):
 
 
 class FailureTest(WaitCase):
-    def test_an_unexpected_error_wakes_with_its_reason_but_not_in_a_loop(self):
-        with mock.patch.object(herdr_api, "agents", side_effect=KeyError("boom\nnow")):
+    def failing(self, error=KeyError("boom\nnow")):
+        return mock.patch.object(herdr_api, "agents", side_effect=error)
+
+    def test_the_wake_says_what_failed_and_where(self):
+        with self.failing():
             code, text = self.wait()
-            self.assertEqual(code, 2)
-            self.assertEqual(text.splitlines(), [text])
-            self.assertIn("error: ", text)
-            self.assertIn("KeyError: 'boom", text)
-            self.assertEqual(self.wait(), (0, ""))
-            self.clock += 300
-            self.assertEqual(self.wait()[0], 2)
+        self.assertEqual(code, 2)
+        self.assertEqual(text.splitlines(), [text])
+        self.assertIn("error: ", text)
+        self.assertIn("KeyError: 'boom", text)
+        self.assertIn(str(store.state_dir()), text)
+        self.assertIn("Traceback", (store.state_dir() / "waiter.log").read_text(encoding="utf-8"))
+        self.assertEqual([args[2] for args in self.notified], ["me"])
         self.assertIsNone(self.watcher())
 
-    def test_herdr_being_away_is_not_an_error(self):
-        with mock.patch.object(herdr_api, "agents",
-                               side_effect=herdr_api.HerdrError("no_herdr")):
-            code, text = self.wait(max_s=40)
-        self.assertIn("renew", text)
+    def test_a_repeat_is_sat_out_and_wakes_five_minutes_after_the_last(self):
+        watched = []
+        with self.failing():
+            self.wait()
+            self.at(100, lambda: watched.append(waiter.alive(store.load(), self.clock)))
+            self.assertEqual(self.wait()[0], 2)
+        self.assertEqual(self.clock - T0, 300)
+        self.assertEqual(watched, [False])
+        self.assertEqual(len(self.notified), 1)
+
+    def test_after_sitting_it_out_the_waiter_watches_again(self):
+        with self.failing():
+            self.wait()
+        self.agents = [agent()]
+        beats = []
+        with mock.patch.object(herdr_api, "agents", side_effect=[KeyError("boom\nnow")]
+                               + [self.agents] * 100):
+            self.at(320, lambda: beats.append(waiter.alive(store.load(), self.clock)))
+            self.assertIn("renew", self.wait(max_s=350)[1])
+        self.assertEqual(beats, [True])
+
+    def test_another_failure_is_told_at_once(self):
+        with self.failing():
+            self.wait()
+        with self.failing(ValueError("other")):
+            self.assertIn("ValueError", self.wait()[1])
+        self.assertEqual((self.clock - T0, len(self.notified)), (0, 2))
+
+    def test_a_random_temporary_name_does_not_make_a_failure_new(self):
+        for name in ("/s/.tmp-ab12", "/s/.tmp-cd34"):
+            with self.failing(OSError(28, "No space left on device", name)):
+                self.assertEqual(self.wait()[0], 2)
+        self.assertEqual((self.clock - T0, len(self.notified)), (300, 1))
+
+    def test_a_failure_that_cannot_be_recorded_waits_before_it_wakes(self):
+        store.update(lambda reg: None)
+        (store.state_dir() / "waiter-error").mkdir()
+        with self.failing():
+            self.assertEqual(self.wait()[0], 2)
+        self.assertEqual(self.clock - T0, 300)
+
+    def test_an_orphan_sitting_out_a_failure_leaves(self):
+        with self.failing():
+            self.wait()
+            self.at(10, lambda: (self.proc / str(CLAUDE) / "stat").unlink())
+            self.assertEqual(self.wait(), (0, ""))
+        self.assertLessEqual(self.clock - T0, 11)
+
+    def test_a_record_that_cannot_be_removed_does_not_swallow_the_wake(self):
+        real = store.mark_woken
+
+        def then_the_disk_fills(*args):
+            real(*args)
+            broken = mock.patch.object(store, "update", side_effect=OSError(28, "full"))
+            broken.start()
+            self.addCleanup(broken.stop)
+
+        store.add_event(self.new(), "done", "gotowe")
+        self.agents = [agent()]
+        with mock.patch.object(store, "mark_woken", then_the_disk_fills):
+            self.assertIn(" done: gotowe", self.wait()[1])
 
 
 if __name__ == "__main__":
