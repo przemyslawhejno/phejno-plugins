@@ -274,14 +274,20 @@ def _power() -> str:
     return "sieć" if batteries else NO_DATA
 
 
+def _takes_a_place(assignment: dict) -> bool:
+    """At work, or about to be: a brief for it has not been typed yet."""
+    return assignment["state"] == "working" or any(
+        m["kind"] == "brief" and m["state"] in ("queued", "sending")
+        for m in assignment["messages"])
+
+
 def working(agents: list[dict]) -> int:
     """How many sessions other than the assistant's are at work, against MAX_WORKING."""
     reg = store.load()
     others = _others(reg, agents)
-    # a session can report that it works while herdr already shows it idle
-    reported = [herdr_api.resolve(a, others) for a in _open(reg).values()
-                if a["state"] == "working"]
-    return sum(1 for a in others if a["agent_status"] == "working" or a in reported)
+    # a session can work, or be just about to, while herdr shows it idle
+    taken = [herdr_api.resolve(a, others) for a in _open(reg).values() if _takes_a_place(a)]
+    return sum(1 for a in others if a["agent_status"] == "working" or a in taken)
 
 
 def _working_line() -> str:

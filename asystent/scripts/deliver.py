@@ -9,6 +9,8 @@ import fcntl
 import re
 import time
 import unicodedata
+from contextlib import contextmanager
+from typing import Iterator
 
 import composer
 import herdr_api
@@ -50,6 +52,15 @@ def _one_line(text: str) -> str:
     return "".join(c for c in line if unicodedata.category(c) != "Cf")
 
 
+@contextmanager
+def typing_lock(session_id: str) -> Iterator[None]:
+    """One typist per session, however many assignments share it."""
+    name = re.sub(r"[^\w-]", "_", session_id)
+    with open(store.state_dir() / f"typing-{name}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def flush(aid: str) -> str:
     """Delivers the oldest queued message, if the session can take it now.
 
@@ -69,10 +80,7 @@ def flush(aid: str) -> str:
             if held:
                 return held
             session_id = found["agent_session"]["value"]
-        # one typist per session, however many assignments share it
-        name = re.sub(r"[^\w-]", "_", session_id)
-        with open(store.state_dir() / f"typing-{name}.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with typing_lock(session_id):
             return _deliver(aid, session_id)
     except herdr_api.HerdrError:
         return "held:unknown"
