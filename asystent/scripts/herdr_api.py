@@ -61,7 +61,10 @@ def call(*args: str, timeout: float = 10) -> dict:
 
 
 def agents() -> list[dict]:
-    return call("agent", "list")["agents"]
+    reply = call("agent", "list")
+    if "agents" not in reply:
+        raise HerdrError("failed", "no agents in the reply")
+    return reply["agents"]
 
 
 def agent(target: str) -> dict | None:

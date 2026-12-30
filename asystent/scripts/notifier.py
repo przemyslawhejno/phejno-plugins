@@ -44,34 +44,42 @@ class _Watch:
     """What was last seen survives a lost connection, so changes made meanwhile are shown."""
 
     def __init__(self):
-        self.seen: dict[str, str] | None = None  # status by pane id and by session id
+        self.panes: dict[str, str] | None = None  # status by pane id, as last read
+        # status by session id, kept while herdr does not list the session
+        self.sessions: dict[str, str] = {}
         self.pending: dict[str, tuple[str, float]] = {}  # status and when to show it
 
     def compare(self, agents: list[dict]) -> None:
-        seen = {}
+        panes = {}
         for agent in agents:
             pane, session, status = agent["pane_id"], _session(agent), agent.get("agent_status")
             key = session or pane
-            was = status if self.seen is None else self.seen.get(session, self.seen.get(pane))
+            was = status if self.panes is None else self.sessions.get(session, self.panes.get(pane))
             if status != was:
                 self.pending.pop(key, None)
                 if status in BODIES:
                     self.pending[key] = (status, time.monotonic() + SETTLE)
-            seen[pane] = status
+            panes[pane] = status
             if session:
-                seen[session] = status
-        self.seen = seen
+                self.sessions[session] = status
+        self.panes = panes
 
     def show_due(self, agents: list[dict]) -> None:
         for key, (status, due) in list(self.pending.items()):
             found = find(agents, key)
-            if not found or found.get("agent_status") != status:
+            if not found:
+                del self.pending[key]
+                self.sessions.pop(key, None)  # not shown, so its return is news
+            elif found.get("agent_status") != status:
                 del self.pending[key]
             elif time.monotonic() >= due:
                 del self.pending[key]
                 title = found.get("name") or found.get("terminal_title_stripped") \
                     or found.get("terminal_title") or "Claude"
-                show(title, BODIES[status], _session(found) or found["pane_id"])
+                try:
+                    show(title, BODIES[status], _session(found) or found["pane_id"])
+                except OSError:
+                    pass  # no process for this one; the next may get one
 
     def follow(self) -> None:
         """Returns when a new pane needs a subscription of its own."""
@@ -82,7 +90,9 @@ class _Watch:
                 agents = _claude()
                 self.compare(agents)
                 self.show_due(agents)
-                if {a["pane_id"] for a in agents} - subscribed:
+                current = {a["pane_id"] for a in agents}
+                subscribed &= current  # herdr may give a closed pane's id to a new one
+                if current - subscribed:
                     return
                 due = min((due for _, due in self.pending.values()), default=None)
                 events.next(3600 if due is None else max(0.0, due - time.monotonic()))

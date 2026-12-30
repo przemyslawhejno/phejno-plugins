@@ -1,6 +1,7 @@
 """One notification, and the wait for its click."""
 from __future__ import annotations
 
+import hashlib
 import html
 import sys
 
@@ -38,6 +39,18 @@ def on_click(bus: Gio.DBusConnection, session_id: str, token: str | None) -> Non
         pass  # no Ptyxis on the bus
 
 
+def _replace_earlier(bus: Gio.DBusConnection, session_id: str, replaced) -> None:
+    """Takes over the session's bus name; `replaced` runs when a later child takes it."""
+    name = "pl.hejno.asystent.s" + hashlib.sha1(session_id.encode()).hexdigest()
+    bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameLost",
+                         "/org/freedesktop/DBus", name, Gio.DBusSignalFlags.NONE,
+                         lambda *_: replaced())
+    # ALLOW_REPLACEMENT | REPLACE_EXISTING | DO_NOT_QUEUE: the daemon moves the name at once,
+    # whether or not the earlier child is able to react.
+    _call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+          "RequestName", GLib.Variant("(su)", (name, 1 | 2 | 4)))
+
+
 def main(argv: list[str]) -> None:
     session_id, title, body = argv
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -58,6 +71,15 @@ def main(argv: list[str]) -> None:
         elif name == "NotificationClosed":
             GLib.timeout_add(LATE_ACTION_MS, loop.quit)
 
+    def replaced():
+        try:
+            _call(bus, SERVICE, PATH, SERVICE, "CloseNotification",
+                  GLib.Variant("(u)", (seen["id"],)))
+        except GLib.Error:
+            pass  # the server is gone, and its notifications with it
+        loop.quit()
+
+    _replace_earlier(bus, session_id, replaced)
     # Before Notify, so no signal is missed; they wait in the queue until the loop runs.
     bus.signal_subscribe(SERVICE, SERVICE, None, PATH, None, Gio.DBusSignalFlags.NONE, signalled)
     seen["id"] = _call(bus, SERVICE, PATH, SERVICE, "Notify", GLib.Variant("(susssasa{sv}i)", (

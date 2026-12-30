@@ -156,6 +156,7 @@ class FakeHerdr:
                 try:
                     client.sendall(line + b"\n")
                 except OSError:
+                    client.close()
                     self._clients.remove(client)
 
     def close_events(self):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,76 +16,6 @@ from helpers import SCRIPTS, FakeHerdr
 
 import notifier
 
-# The notification server and the terminal; it does what the test writes to `commands`.
-DESKTOP = r"""
-import json, sys
-from pathlib import Path
-from gi.repository import Gio, GLib
-
-root = Path(sys.argv[1])
-XML = '''<node>
-<interface name="org.freedesktop.Notifications">
- <method name="Notify">
-  <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
-  <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
-  <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/>
- </method>
-</interface>
-<interface name="org.freedesktop.Application">
- <method name="Activate"><arg type="a{sv}" direction="in"/></method>
-</interface>
-</node>'''
-bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-node = Gio.DBusNodeInfo.new_for_xml(XML)
-client = []
-
-
-def log(name, entry):
-    with open(root / name, "a", encoding="utf-8") as out:
-        out.write(json.dumps(entry) + "\n")
-
-
-def ask(method, params):
-    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                         method, params, None, 0, -1).unpack()[0]
-
-
-def called(connection, sender, path, interface, method, params, invocation):
-    args = params.unpack()
-    if method == "Activate":
-        log("activated.jsonl", args[0])
-        invocation.return_value(None)
-        return
-    invocation.return_value(GLib.Variant("(u)", (7,)))
-    client[:] = [sender]
-    pid = ask("GetConnectionUnixProcessID", GLib.Variant("(s)", (sender,)))
-    log("notified.jsonl", {"app": args[0], "title": args[3], "body": args[4],
-                           "actions": args[5], "pid": pid})
-
-
-def obey():
-    commands = root / "commands"
-    if commands.exists():
-        for name, *args in json.loads(commands.read_text()):
-            signature = "(uu)" if name == "NotificationClosed" else "(us)"
-            bus.emit_signal(client[0], "/org/freedesktop/Notifications",
-                            "org.freedesktop.Notifications", name,
-                            GLib.Variant(signature, tuple(args)))
-        commands.unlink()
-    return True
-
-
-owned = [("org.freedesktop.Notifications", "/org/freedesktop/Notifications")]
-if sys.argv[2] == "ptyxis":
-    owned.append(("org.gnome.Ptyxis", "/org/gnome/Ptyxis"))
-for index, (name, path) in enumerate(owned):
-    bus.register_object(path, node.interfaces[index], called)
-    ask("RequestName", GLib.Variant("(su)", (name, 0)))
-GLib.timeout_add(10, obey)
-print("ready", flush=True)
-GLib.MainLoop().run()
-"""
-
 # No standard service directories, so nothing installed here can be started by the tests.
 BUS = """<busconfig>
 <type>session</type>
@@ -96,6 +27,7 @@ BUS = """<busconfig>
 </busconfig>
 """
 
+DESKTOP = str(Path(__file__).resolve().parent / "fake_desktop.py")
 TOKEN = "gnome-shell/Herdr/4711-3-host_TIME1234567"
 CLICK = [["ActivationToken", 7, TOKEN], ["ActionInvoked", 7, "default"]]
 CLOSED = [["NotificationClosed", 7, 2]]
@@ -169,7 +101,7 @@ class ChildTest(Case):
                                  "--nofork", "--print-address"])
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
         server = self.process([notifier.SYSTEM_PYTHON, "-W", "ignore::DeprecationWarning",
-                               "-c", DESKTOP, str(self.root),
+                               DESKTOP, str(self.root),
                                "ptyxis" if ptyxis else "none"])
         self.assertEqual(server.stdout.readline(), "ready\n")
 
@@ -181,10 +113,16 @@ class ChildTest(Case):
         return process
 
     def show(self, *found, session="s1", title="t", body="b"):
+        """Returns the pid of the child once its notification is up."""
+        before = len(self.lines("notified.jsonl"))
         self.herdr.set_agents(list(found))
         notifier.show(title, body, session)
-        self.until(lambda: self.lines("notified.jsonl"))
-        self.child = self.lines("notified.jsonl")[0]["pid"]
+        self.until(lambda: len(self.lines("notified.jsonl")) > before)
+        self.child = self.lines("notified.jsonl")[before]["pid"]
+        return self.child
+
+    def closed_by_a_child(self):
+        return self.lines("closed.jsonl")
 
     def signal(self, *commands):
         partial = self.root / "commands.tmp"
@@ -202,10 +140,31 @@ class ChildTest(Case):
         self.show(agent("w1:p1", session="other"), agent("w2:p7"))
         self.assertTrue(alive(self.child))
         self.assertEqual(self.focused(), [])
+        self.herdr.set_agents([agent("w1:p1", session="other"), agent("w3:p1")])
         self.signal(CLICK)
         self.ended()
-        self.assertEqual(self.focused(), ["w2:p7"])
+        self.assertEqual(self.focused(), ["w3:p1"])
         self.assertEqual(self.lines("activated.jsonl"), [{"activation-token": TOKEN}])
+
+    def test_a_new_notification_replaces_the_one_of_its_session(self):
+        self.desktop()
+        first = self.show()
+        # The old child cannot react yet; the new notification must not depend on it.
+        os.kill(first, signal.SIGSTOP)
+        self.addCleanup(lambda: alive(first) and os.kill(first, signal.SIGCONT))
+        second = self.show()
+        os.kill(first, signal.SIGCONT)
+        self.until(lambda: not alive(first))
+        self.assertEqual(self.closed_by_a_child(), [7])
+        self.assertTrue(alive(second))
+
+    def test_each_session_keeps_its_own_notification(self):
+        self.desktop()
+        first = self.show(session="s1")
+        second = self.show(session="s2")
+        time.sleep(0.3)
+        self.assertTrue(alive(first) and alive(second))
+        self.assertEqual(self.closed_by_a_child(), [])
 
     def test_text_arrives_as_text_with_the_action(self):
         self.desktop()
@@ -280,6 +239,8 @@ import notifier
 
 
 def show(*args):
+    if args[0] == "boom":
+        raise OSError("cannot fork")
     with open(sys.argv[2], "a", encoding="utf-8") as out:
         out.write(json.dumps(args) + "\\n")
 
@@ -347,8 +308,38 @@ class RunTest(Case):
         # the pane moved, the session and its state are the same
         self.change(agent("w1:p1", "blocked"), {**done, "pane_id": "w2:p1"},
                     pane="w2:p1", event="pane.moved")
+        self.settle()  # the moved pane has its own subscription by now
+        # missing from a read, as while herdr restores its sessions
+        self.change()
+        self.change(agent("w1:p1", "blocked"), done)
         self.settle()
         self.assertEqual(self.shown(), [("b", "Skończyła turę")])
+
+    def test_session_missing_before_it_was_shown_is_shown_on_return(self):
+        self.start(agent("w1:p1", "working", name="a"))
+        self.change(agent("w1:p1", "blocked", name="a"))
+        self.change()
+        self.change(agent("w1:p1", "blocked", name="a"))
+        self.until(self.shown)
+
+    def test_a_pane_id_used_again_is_subscribed_again(self):
+        first, second = agent("w1:p1"), agent("w1:p2", session="s2")
+        self.start(first, second)
+        self.change(first, pane="w1:p2", event="pane.closed")
+        self.change(first, second, pane="w1:p2", event="pane.agent_detected")
+        self.until(lambda: len(self.herdr.subscriptions) == 2)
+        self.assertIn({"type": "pane.agent_status_changed", "pane_id": "w1:p2"},
+                      self.herdr.subscriptions[-1])
+
+    def test_a_notification_that_cannot_be_started_does_not_end_the_notifier(self):
+        process = self.start(agent("w1:p1", "working", name="boom"),
+                             agent("w1:p2", "working", session="s2", name="a"))
+        boom = agent("w1:p1", "done", name="boom")
+        self.change(boom, agent("w1:p2", "working", session="s2", name="a"))
+        self.settle()
+        self.change(boom, agent("w1:p2", "done", session="s2", name="a"))
+        self.until(self.shown)
+        self.assertIsNone(process.poll())
 
     def test_status_that_does_not_last_is_not_shown(self):
         self.start(agent("w1:p1", "working", name="a"))
