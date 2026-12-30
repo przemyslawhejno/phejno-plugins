@@ -150,7 +150,11 @@
       "text": "Only one assistant session is active; a second one starts read-only."
     }
   ],
-  "done": [],
+  "done": [
+    1,
+    2,
+    3
+  ],
   "tasks": [
     {
       "id": 1,

@@ -41,3 +41,15 @@ Waiting for the owner's approval of the plan.
 ## 2026-12-30 gate
 Approved by the user: "implementuj kompleksowo". Mode: gated. Covers local work on branch `asystent` and the end-to-end check with haiku sessions. Not covered, asked at the finish: installing, herdr config, merge to master, push.
 Suite time: 3.5s, 174+ tests (measured, tech-lead 2.98s median + status-report 0.51s; ratchet 1.11s in standards.md, measured before status-report and on another machine load)
+
+## 2026-12-30 wave 1
+Tasks done: 1, 2, 3
+Timing: Task 1 1.0s, Task 2 0.2s, Task 3 2.1s, checks 6.3s
+Ruling: A — `messages` is a list in the assignment, default `[]` — the plan's functions need it — cheap to change.
+Ruling: B — `view.digest` reads `store.unacked()` itself — keeps the signature — cheap.
+Ruling: C — `label(pane_id, None, None)` clears both tokens with `--clear-token` — `close` needs it — cheap.
+Ruling: D — clicking a notification sent by `notify` opens the assistant, where the owner answers; notifier's own ones open the session concerned — matches the one-session goal — cheap.
+Ruling: E — tests of Tasks 1 and 2 add `../scripts` to `sys.path` themselves — no dependency on Task 3 — cheap.
+Ruling: no hygiene inventory in wave 1 — every file is new in a new directory, nothing to duplicate — cheap.
+Ruling: version 0.1.0 answers only single-choice, single-question dialogs; for the others the owner opens the tab — other keys and a submit step would be needed, and delegated sessions are told to report questions instead of opening dialogs — cost: some tab switches in adopted sessions.
+Task 3: review clean (minors only). Ruling: fix its two robustness minors now (non-JSON input, XDG_CONFIG_HOME) — the waiter of Task 6 depends on HerdrError being the only failure.
