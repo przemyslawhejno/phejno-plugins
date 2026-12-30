@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+PANE_EVENTS = ("created", "agent_detected", "closed", "exited", "moved", "focused")
+
+
+class HerdrError(Exception):
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code
+
+
+def _from_reply(reply: str) -> HerdrError:
+    try:
+        error = json.loads(reply)["error"]
+        return HerdrError(error["code"], error.get("message", ""))
+    except (ValueError, KeyError, TypeError):
+        return HerdrError("failed", reply.strip())
+
+
+def _run(args: tuple[str, ...], timeout: float) -> str:
+    binary = os.environ.get("HERDR_BIN_PATH") or "herdr"
+    try:
+        done = subprocess.run(
+            [binary, *args], capture_output=True, encoding="utf-8",
+            errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise HerdrError("timeout") from None
+    except OSError as exc:
+        raise HerdrError("no_herdr", str(exc)) from None
+    if done.returncode:
+        raise _from_reply(done.stderr or done.stdout)
+    return done.stdout
+
+
+def call(*args: str, timeout: float = 10) -> dict:
+    out = _run(args, timeout)
+    return json.loads(out)["result"] if out.strip() else {}
+
+
+def agents() -> list[dict]:
+    return call("agent", "list")["agents"]
+
+
+def agent(target: str) -> dict | None:
+    try:
+        return call("agent", "get", target)["agent"]
+    except HerdrError as exc:
+        if exc.code == "agent_not_found":
+            return None
+        raise
+
+
+def screen(pane_id: str) -> str:
+    return _run(("pane", "read", pane_id, "--source", "visible", "--format", "ansi"), 10)
+
+
+def prompt(target: str, text: str, working: bool) -> str:
+    """A working agent queues the text, so there is no state change to wait for."""
+    wait = () if working else (
+        "--wait", "--until", "working", "--until", "blocked", "--timeout", "8000",
+    )
+    try:
+        call("agent", "prompt", target, text, *wait, timeout=15)
+    except HerdrError as exc:
+        if exc.code == "agent_prompt_stalled":
+            return "stalled"
+        if exc.code == "timeout":
+            return "unconfirmed"
+        raise
+    return "started"
+
+
+def resolve(assignment: dict, agents: list[dict]) -> dict | None:
+    """The live agent that is this assignment's session; a pane id alone never proves it."""
+    session_id = assignment.get("session_id")
+    name = assignment.get("agent")
+    for found in agents:
+        if session_id:
+            if (found.get("agent_session") or {}).get("value") == session_id:
+                return found
+        elif name and found.get("name") == name and found.get("pane_id") == assignment.get("pane_id"):
+            return found
+    return None
+
+
+def keys(target: str, *keys: str) -> None:
+    call("agent", "send-keys", target, *keys)
+
+
+def notify(title: str, body: str) -> None:
+    call("notification", "show", title, "--body", body)
+
+
+def focus(target: str) -> None:
+    call("agent", "focus", target)
+
+
+def label(pane_id: str, task: str | None, stage: str | None) -> None:
+    tokens = []
+    for name, value in (("task", task), ("stage", stage)):
+        tokens += ["--clear-token", name] if value is None else ["--token", f"{name}={value}"]
+    call("pane", "report-metadata", pane_id, "--source", "asystent", *tokens)
+
+
+class Events:
+    """Subscription on the herdr socket; it is in place once the constructor returns."""
+
+    def __init__(self, pane_ids: list[str]):
+        path = os.environ.get("HERDR_SOCKET_PATH") or str(
+            Path.home() / ".config" / "herdr" / "herdr.sock"
+        )
+        subscriptions = [
+            {"type": "pane.agent_status_changed", "pane_id": pane_id} for pane_id in pane_ids
+        ] + [{"type": f"pane.{kind}"} for kind in PANE_EVENTS]
+        request = {"id": "s", "method": "events.subscribe",
+                   "params": {"subscriptions": subscriptions}}
+        self._buffer = b""
+        self._socket = socket.socket(socket.AF_UNIX)
+        try:
+            self._socket.settimeout(10)
+            self._socket.connect(path)
+            self._socket.sendall(json.dumps(request).encode() + b"\n")
+            reply = self._line(time.monotonic() + 10)
+            if reply is None:
+                raise HerdrError("events_closed", "no answer to the subscription")
+            if "result" not in json.loads(reply):
+                raise _from_reply(reply.decode("utf-8", "replace"))
+        except OSError as exc:
+            self.close()
+            raise HerdrError("events_closed", str(exc)) from None
+        except HerdrError:
+            self.close()
+            raise
+
+    def _line(self, deadline: float) -> bytes | None:
+        while b"\n" not in self._buffer:
+            self._socket.settimeout(max(0.0, deadline - time.monotonic()))
+            try:
+                chunk = self._socket.recv(65536)
+            except (socket.timeout, BlockingIOError):
+                return None
+            except OSError as exc:
+                raise HerdrError("events_closed", str(exc)) from None
+            if not chunk:
+                raise HerdrError("events_closed")
+            self._buffer += chunk
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        return line
+
+    def next(self, timeout: float) -> dict | None:
+        line = self._line(time.monotonic() + timeout)
+        return None if line is None else json.loads(line)
+
+    def close(self) -> None:
+        self._socket.close()
