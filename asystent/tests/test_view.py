@@ -69,6 +69,15 @@ class TableTest(Case):
         rows = self.rows([agent("p1", "s1", "blocked"), agent("p9", "s9", "blocked")])
         self.assertEqual([row[3] for row in rows[1:]], ["okno w sesji", "okno w sesji"])
 
+    def test_a_dialog_is_not_hidden_by_a_question_or_a_report(self):
+        first = self.assignment()
+        second = self.assignment("#710", "trasy", "s2", "p2")
+        store.add_event(first, "question", "CSV?")
+        store.add_event(second, "paused", "Latitude")
+        rows = self.rows([agent("p1", "s1", "blocked"), agent("p2", "s2", "blocked")])
+        self.assertEqual([row[3] for row in rows[1:]],
+                         ["okno w sesji, Ciebie (1)", "okno w sesji"])
+
     def test_a_report_older_than_an_hour_is_stale(self):
         aid = self.assignment()
         store.add_event(aid, "progress", "plan")
@@ -161,7 +170,7 @@ class DigestTest(Case):
         self.assertLess(len(text), 6000)
         self.assertIn("krok 9.7", text)
         self.assertNotIn("krok 0.0", text)
-        self.assertRegex(text, r"\d+ oldest unacknowledged events left out")
+        self.assertRegex(text, r"\d+ unacknowledged events left out")
         for n in range(10):
             self.assertIn(f'"tak {n}"', text)
 
@@ -173,14 +182,47 @@ class DigestTest(Case):
         text = self.digest()
         self.assertLess(len(text), 6000)
         self.assertIn("pytanie 3 ", text)
-        self.assertIn("2 open questions left out: run `asystent table`", text)
-        self.assertIn("4 approvals left out: run `asystent table`", text)
+        self.assertIn("2 open questions left out: run `asystent show <aid>` for A1\n", text)
+        self.assertIn("4 approvals left out: run `asystent show <aid>` for A1", text)
+
+    def test_reports_that_need_action_outlast_notes_and_progress(self):
+        aid = self.assignment()
+        store.add_event(aid, "done", "gotowe 1a2b3c4")
+        for n in range(60):
+            store.add_event(aid, "progress", f"krok {n} " + "y" * 150)
+            store.note(aid, "decision", f"decyzja {n} " + "d" * 150)
+        text = self.digest()
+        self.assertLess(len(text), 6000)
+        self.assertIn("#1 A1 done: gotowe 1a2b3c4", text)
+        self.assertIn("decyzja 59 ", text)
+
+    def test_only_the_oldest_notes_are_left_out(self):
+        aid = self.assignment()
+        store.note(aid, "order", "stara kolejność")
+        store.note(aid, "decision", "d" * 7000)
+        store.note(aid, "decision", "nowa decyzja")
+        text = self.digest()
+        self.assertIn("nowa decyzja", text)
+        self.assertNotIn("stara kolejność", text)
+        self.assertIn("2 oldest notes left out", text)
 
     def test_a_long_table_is_cut_and_says_so(self):
         agents = [agent(f"p{n}", f"s{n}", name=f"sesja-{n}") for n in range(200)]
         text = self.digest(agents)
         self.assertLess(len(text), 6000)
         self.assertRegex(text, r"\d+ table rows left out: run `asystent table`")
+
+    def test_a_cut_table_keeps_the_rows_that_wait_for_the_owner(self):
+        for n in range(40):
+            aid = self.assignment(f"skończone {n} " + "x" * 40, "a", f"x{n}", f"q{n}")
+            store.add_event(aid, "done" if n % 2 else "failed", "1a2b3c4")
+        asking = self.assignment("pytające", "c", "ask", "pa")
+        store.add_event(asking, "question", "CSV?")
+        agents = [agent(f"q{n}", f"x{n}") for n in range(40)]
+        agents += [agent("pa", "ask"), agent("p4", "x4b", "blocked", name="z-oknem")]
+        table = self.digest(agents).split("table rows left out")[0]
+        self.assertIn("pytające", table)
+        self.assertIn("z-oknem", table)
 
 
 class MachineTest(Case):
@@ -219,6 +261,7 @@ class MachineTest(Case):
             agent("p0", "me"), agent("p1", "s1"), agent("p2", "s2", "idle"),
             agent("p3", "s3", "idle"),
         ])
+        self.assertEqual(view.working(view.herdr_api.agents()), 2)
         self.assertEqual(view.machine(), "\n".join([
             "Obciążenie: 3.50 przy 12 rdzeniach", "Wolna pamięć: 8.0 GB",
             "Zasilanie: sieć", "Pracujące sesje: 2 z 5"]))

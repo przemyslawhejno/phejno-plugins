@@ -76,17 +76,20 @@ def _age(report: dict | None, now: float) -> str:
 
 def _waits_for(assignment: dict, live: dict | None) -> str:
     questions = _questions(assignment)
-    if questions:
-        return f"Ciebie ({len(questions)})"
+    asked = f"Ciebie ({len(questions)})" if questions else ""
+    # the session is stuck at it, whatever else it waits for
+    if live and live["agent_status"] == "blocked":
+        return f"okno w sesji, {asked}" if asked else "okno w sesji"
+    if asked:
+        return asked
     report = assignment["last_report"]
     if assignment["waits_for"]:
         return assignment["waits_for"]
-    if report and report["kind"] == "blocked":
-        return report["text"]
-    return "okno w sesji" if live and live["agent_status"] == "blocked" else "-"
+    return report["text"] if report and report["kind"] == "blocked" else "-"
 
 
-def _rows(reg: dict, agents: list[dict], now: float) -> list[tuple[str, ...]]:
+def _rows(reg: dict, agents: list[dict], now: float) -> list[tuple[int, tuple[str, ...]]]:
+    """Each row with its rank: a short table drops the lowest first."""
     others = _others(reg, agents)
     adopted, rows = [], []
     for aid, assignment in _open(reg).items():
@@ -99,14 +102,20 @@ def _rows(reg: dict, agents: list[dict], now: float) -> list[tuple[str, ...]]:
         else:
             session = "-"
         state = assignment["state"]
-        stage = "" if state in ("done", "failed") else assignment["stage"]
-        rows.append((f"{aid} {assignment['title']}", session, stage or STATE_NAMES[state],
-                     _waits_for(assignment, live), _age(assignment["last_report"], now)))
+        finished = state in ("done", "failed")
+        stage = "" if finished else assignment["stage"]
+        dialog = bool(live) and live["agent_status"] == "blocked"
+        owner = dialog or state == "draft" or bool(_questions(assignment))
+        rows.append((2 if owner else 0 if finished else 1,
+                     (f"{aid} {assignment['title']}", session, stage or STATE_NAMES[state],
+                      _waits_for(assignment, live), _age(assignment["last_report"], now))))
     for found in others:
         if found not in adopted:
             status = found["agent_status"]
-            rows.append(("nieprzejęta", _name(found), STATUS_NAMES.get(status, status),
-                         "okno w sesji" if status == "blocked" else "-", "-"))
+            dialog = status == "blocked"
+            rows.append((2 if dialog else 0,
+                         ("nieprzejęta", _name(found), STATUS_NAMES.get(status, status),
+                          "okno w sesji" if dialog else "-", "-")))
     return rows
 
 
@@ -114,13 +123,17 @@ def _name(found: dict) -> str:
     return found.get("name") or found.get("terminal_title_stripped") or found["pane_id"]
 
 
-def table(reg: dict, agents: list[dict], now: float) -> str:
-    rows = [HEADERS] + [tuple(map(_line, row, WIDTHS)) for row in _rows(reg, agents, now)]
+def _render(found: list[tuple[str, ...]]) -> str:
+    rows = [HEADERS] + [tuple(map(_line, row, WIDTHS)) for row in found]
     widths = [max(sum(map(_width, cell)) for cell in column) for column in zip(*rows)]
     return "\n".join(
         "  ".join(cell + " " * (width - sum(map(_width, cell)))
                   for cell, width in zip(row, widths)).rstrip()
         for row in rows)
+
+
+def table(reg: dict, agents: list[dict], now: float) -> str:
+    return _render([row for _, row in _rows(reg, agents, now)])
 
 
 def _verbatim(text: str) -> str:
@@ -129,46 +142,60 @@ def _verbatim(text: str) -> str:
 
 
 def _short_table(reg: dict, agents: list[dict], now: float) -> str:
-    lines = table(reg, agents, now).split("\n")
-    kept = len(lines)
-    while len("\n".join(lines[:kept])) > TABLE_LIMIT:
-        kept -= 1
-    if kept == len(lines):
-        return "\n".join(lines)
-    return "\n".join(lines[:kept] + [f"{len(lines) - kept} table rows left out: run `asystent table`"])
+    rows = _rows(reg, agents, now)
+    drop_order = sorted(range(len(rows)), key=lambda i: (rows[i][0], -i))
+    dropped: set[int] = set()
+    while True:
+        text = _render([row for i, (_, row) in enumerate(rows) if i not in dropped])
+        if len(text) <= TABLE_LIMIT:
+            break
+        dropped.add(drop_order[len(dropped)])
+    if dropped:
+        text += f"\n{len(dropped)} table rows left out: run `asystent table`"
+    return text
 
 
-def _items(reg: dict) -> dict[str, list[str]]:
-    """The digest's lists, each oldest first."""
+def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
+    """The digest's lists, each oldest first, of (assignment, line, needs action)."""
     questions, approvals, notes = [], [], []
     for aid, assignment in _open(reg).items():
-        questions += [(q["seq"], f"{aid} question {q['seq']}: {_verbatim(q['text'])}")
+        questions += [(q["seq"], (aid, f"{aid} question {q['seq']}: {_verbatim(q['text'])}", True))
                       for q in _questions(assignment)]
-        approvals += [(a["date"], f'{aid} {a["date"]}: "{_verbatim(a["words"])}" '
-                                  f'(covers: {_verbatim(a["covers"])})')
+        approvals += [(a["date"], (aid, f'{aid} {a["date"]}: "{_verbatim(a["words"])}" '
+                                        f'(covers: {_verbatim(a["covers"])})', True))
                       for a in assignment["approvals"]]
-        notes += [(n["time"], f"{aid} {n['kind']}: {_verbatim(n['text'])}")
+        notes += [(n["time"], (aid, f"{aid} {n['kind']}: {_verbatim(n['text'])}", False))
                   for n in assignment["notes"]]
     events = []
     for event in store.unacked():
         source = event["aid"] or f"pane {event['pane']}"
         file = f" (file: {_line(event['file'], EVENT_WIDTH)})" if event["file"] else ""
-        events.append(f"#{event['seq']} {source} {event['kind']}: "
-                      f"{_line(event['text'], EVENT_WIDTH)}{file}")
-    by_age = {name: [text for _, text in sorted(found, key=lambda item: item[0])]
+        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}: "
+                                     f"{_line(event['text'], EVENT_WIDTH)}{file}",
+                       event["kind"] in store.WAKE_KINDS))
+    by_age = {name: [item for _, item in sorted(found, key=lambda pair: pair[0])]
               for name, found in (("questions", questions), ("approvals", approvals),
                                   ("notes", notes))}
     return {**by_age, "events": events}
 
 
-# in the order they claim room: (key, heading, what to say about the ones left out)
+# in the order shown: (key, heading, what to say about the ones left out)
 SECTIONS = (
-    ("questions", "Open questions", "open questions left out: run `asystent table`"),
-    ("approvals", "Approvals, in the owner's words", "approvals left out: run `asystent table`"),
+    ("questions", "Open questions", "open questions left out: run `asystent show <aid>` for {aids}"),
+    ("approvals", "Approvals, in the owner's words",
+     "approvals left out: run `asystent show <aid>` for {aids}"),
     ("notes", "Decisions and agreed order",
      "oldest notes left out; all are in register.json in the state directory"),
     ("events", "Unacknowledged events",
-     "oldest unacknowledged events left out; all are in events.jsonl in the state directory"),
+     "unacknowledged events left out; all are in events.jsonl in the state directory"),
+)
+# who claims room first: (key, needs action, stop at the first that does not fit)
+CLAIMS = (
+    ("questions", True, False),
+    ("approvals", True, False),
+    ("events", True, True),
+    ("notes", False, True),
+    ("events", False, True),
 )
 
 
@@ -182,21 +209,28 @@ def digest(reg: dict, agents: list[dict], now: float) -> str:
     def render() -> str:
         parts = [head]
         for key, heading, omitted in SECTIONS:
-            lines = [text for i, text in enumerate(items[key]) if i in chosen[key]]
+            lines, aids = [], {}
+            for i, (aid, text, _) in enumerate(items[key]):
+                if i in chosen[key]:
+                    lines.append(text)
+                else:
+                    aids[aid] = None
             left = len(items[key]) - len(lines)
             if left:
-                lines.append(f"{left} {omitted}")
+                lines.append(f"{left} {omitted.format(aids=', '.join(map(str, aids)))}")
             if lines:
                 parts.append("\n".join([f"{heading}:", *lines]))
         return "\n\n".join(parts)
 
-    for key, _, _ in SECTIONS:
+    for key, action, strict in CLAIMS:
         for i in reversed(range(len(items[key]))):
+            if items[key][i][2] is not action:
+                continue
             chosen[key].add(i)
             if len(render()) >= DIGEST_LIMIT:
                 chosen[key].remove(i)
-                # an older report never outlives a newer one; anything else may still fit
-                if key == "events":
+                # an older report or note never outlives a newer one
+                if strict:
                     break
     return render()
 
@@ -240,20 +274,24 @@ def _power() -> str:
     return "sieć" if batteries else NO_DATA
 
 
-def _working() -> str:
-    try:
-        reg = store.load()
-        others = _others(reg, herdr_api.agents())
-    except herdr_api.HerdrError:
-        return NO_DATA
+def working(agents: list[dict]) -> int:
+    """How many sessions other than the assistant's are at work, against MAX_WORKING."""
+    reg = store.load()
+    others = _others(reg, agents)
     # a session can report that it works while herdr already shows it idle
     reported = [herdr_api.resolve(a, others) for a in _open(reg).values()
                 if a["state"] == "working"]
-    count = sum(1 for a in others if a["agent_status"] == "working" or a in reported)
-    return f"{count} z {MAX_WORKING}"
+    return sum(1 for a in others if a["agent_status"] == "working" or a in reported)
+
+
+def _working_line() -> str:
+    try:
+        return f"{working(herdr_api.agents())} z {MAX_WORKING}"
+    except herdr_api.HerdrError:
+        return NO_DATA
 
 
 def machine() -> str:
     return "\n".join([
         f"Obciążenie: {_load_line()}", f"Wolna pamięć: {_free_memory()}",
-        f"Zasilanie: {_power()}", f"Pracujące sesje: {_working()}"])
+        f"Zasilanie: {_power()}", f"Pracujące sesje: {_working_line()}"])
