@@ -553,6 +553,8 @@
       ],
       "files": [
         "asystent/scripts/notifier.py",
+        "asystent/scripts/notify_child.py",
+        "asystent/tests/fake_desktop.py",
         "asystent/tests/test_notifier.py"
       ],
       "covers": [

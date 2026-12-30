@@ -151,7 +151,7 @@ Every cause of a wake is an event in the log. `wait` turns `conditions` into eve
 **Files:** Create `asystent/scripts/sessions.py`, `asystent/tests/test_sessions.py`
 
 **Interfaces:**
-- Consumes: Tasks 1-4
+- Consumes: Tasks 1-4; Task 5 (`view.working(agents) -> int`, `view.MAX_WORKING`)
 - Produces: `open_session(aid, name, workspace_label, force=False) -> dict` `{"pane_id","status"}`; `adopt(aid, target)`; `rebind(aid, target)` (after `/clear` or resume in a worker); `show_dialog(target) -> dict`; `answer_dialog(target, fingerprint, key) -> None`; `bring_owner(target)`; `class Refused(Exception)`
 
 - [ ] **Step 1: Failing tests:** reuses a workspace with that label, else creates it; tab and workspace are created with `--no-focus` and the project as `--cwd`; `agent start` gets `--kind claude` and nothing after `--`; refused without an approval or without a `brief` message; a name in use or not matching `[a-z][a-z0-9_-]{0,31}` is refused; the session id is stored, or left empty when the start is held by a trust prompt, and the brief then goes out once the owner has accepted it; `agent_not_ready` leaves the tab and records a `blocked` event naming the prompt; a 6th working session is refused unless `force=True`, counting both herdr's `working` and assignments in state `working`; `adopt` stores the session id, queues an `adoption` message and leaves `approvals` empty; `label` is called on open and adopt; `answer_dialog` sends one key only when the dialog is a `question`, the fingerprint is unchanged and the key is one of its options (Review Focus 4); permission, trust and unknown dialogs raise `Refused` with text telling the owner to open that tab.
@@ -222,15 +222,15 @@ Runs real Claude Code sessions (haiku) with `--plugin-dir` in a throwaway herdr 
 
 ### Task 13: Clickable notifications
 
-**Files:** Create `asystent/scripts/notifier.py`, `asystent/tests/test_notifier.py`
+**Files:** Create `asystent/scripts/notifier.py`, `asystent/scripts/notify_child.py`, `asystent/tests/test_notifier.py`, `asystent/tests/fake_desktop.py`
 
 **Interfaces:**
 - Consumes: Task 3 (`Events`, `agents`, `focus`)
-- Produces: `show(title: str, body: str, session_id: str) -> None` (returns at once, a detached child waits for the click); `run() -> int`: single instance, notifies for every Claude pane that becomes `blocked` or `done`; `on_click(session_id, token) -> None`
+- Produces: `show(title: str, body: str, session_id: str) -> None` (returns at once, a detached child waits for the click); `run() -> int`: single instance, notifies for every Claude pane that becomes `blocked` or `done`; `running() -> bool`; in `scripts/notify_child.py`: `on_click(bus, session_id, token) -> None`
 
-The child runs `notify-send --app-name Herdr --action default=Otwórz --activation-token-fd <fd>`, observed to be supported by notify-send 0.8.8 here. On `default` it finds the session by id, calls `focus`, then raises the terminal with `gdbus call --session --dest org.gnome.Ptyxis --object-path /org/gnome/Ptyxis --method org.freedesktop.Application.Activate "{'activation-token': <'TOKEN'>}"`.
+Ruling during execution: Ubuntu's AppArmor profile denies `notify-send` its actions, so the child (`/usr/bin/python3`, PyGObject) talks to the notification service over D-Bus, waits for the click, focuses the session and raises Ptyxis through `org.freedesktop.Application.Activate` with the activation token.
 
-- [ ] **Step 1: Failing tests** with fake `notify-send` and `gdbus`: a click focuses the right session, also after its pane moved, and passes the token; no click or a dismissed notification does nothing; a session that is gone does nothing and leaves no process; titles and bodies with quotes, `<`, `&` and a leading `-` arrive as text (body escaped, `--` before the title); a status lasting under 1 s is not shown; the same pane and state is shown once; a second `run` exits 0; a new pane is subscribed; a closed socket or herdr restart is followed by reconnecting every 15 s and comparing state; missing `notify-send` gives `error:` and exit 1; without Ptyxis on the bus only the focus happens.
+- [ ] **Step 1: Failing tests** on a private `dbus-daemon` with a fake notification service and a fake Ptyxis: a click focuses the right session, also after its pane moved, and passes the token; no click or a dismissed notification does nothing; a session that is gone does nothing and leaves no process; titles and bodies with quotes, `<`, `&` and a leading `-` arrive as text (body escaped); a status lasting under 1 s is not shown; the same pane and state is shown once; a second `run` exits 0; a new pane is subscribed; a closed socket or herdr restart is followed by reconnecting every 15 s and comparing state; missing `gi` or `/usr/bin/python3` gives `error:` and exit 1; a second notification for one session replaces the first and leaves one child; without Ptyxis on the bus only the focus happens.
 - [ ] **Step 2:** Fail. **Step 3:** Implement. **Step 4:** Pass. **Step 5:** Commit.
 - [ ] **Step 6: Owner's check at the finish** (a click cannot be scripted): one test notification; clicking it must bring the terminal forward on that session.
 
