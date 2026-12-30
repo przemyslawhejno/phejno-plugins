@@ -65,3 +65,15 @@ Ruling: new command `show <aid>` in Task 8 prints one assignment in full (approv
 Ruling: the working-session count lives in view.py as a public function, used by Task 7 — one rule in one place — cheap.
 Task 4: Ruling: a second brief under the same approval of the same assignment is allowed — the approval covers the assignment's requirements (R20) — cost: none seen.
 Lens yield: security 3 Critical/Important, 7 Minor
+
+## 2026-12-31 wave 3
+Tasks done: 6, 7
+Timing: Task 6 2.8s, Task 7 3.1s, checks 53.6s
+Ruling: no inventory in wave 3 — both tasks create new files only — cheap.
+Task 7: Ruling: `answer_dialog` refuses sessions without an open assignment — R5, sessions not adopted are only watched — cost: the owner opens those tabs.
+Task 7: Ruling: `view.working` counts a live session whose brief is not typed yet — it holds a place — cost: the limit can be reached slightly early.
+Task 7: Ruling: `rebind` only continues the same work (same session id, pane or name, cwd inside the project), no force option — an approval must not reach an unrelated session — cost: work moved to a wholly new session needs a new `open`.
+Task 6: Ruling: keys of closed and changed sessions get an occurrence counter, departing from the brief — a resumed session that closes again must wake — cheap.
+Task 6: Ruling: a delivery typed after a `done` or `failed` report also restarts `quiet` — new work was handed over — cost: one possible extra wake after ten quiet minutes.
+
+Lens yield: errors 6 Critical/Important, 3 Minor; security 3 Critical/Important, 8 Minor
