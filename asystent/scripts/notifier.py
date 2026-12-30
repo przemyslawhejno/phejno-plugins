@@ -18,6 +18,7 @@ SETTLE = 1.0
 RETRY = 15.0
 SYSTEM_PYTHON = "/usr/bin/python3"
 CHILD = Path(__file__).resolve().parent / "notify_child.py"
+SCRIPT = CHILD.with_name("asystent.py")
 
 
 def find(agents: list[dict], key: str) -> dict | None:
@@ -121,6 +122,17 @@ def running() -> bool:
             return not _try_lock(lock)
     except FileNotFoundError:
         return False
+
+
+def start() -> None:
+    """Starts the notifier detached, with its output in a log; a second one just ends."""
+    if running():
+        return
+    with open(store.state_dir() / "notifier.log", "a") as log:
+        child = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "notifier"], stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log, start_new_session=True)
+    threading.Thread(target=child.wait, daemon=True).start()
 
 
 def _child_can_run() -> bool:

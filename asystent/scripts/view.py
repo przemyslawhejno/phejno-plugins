@@ -123,6 +123,37 @@ def _name(found: dict) -> str:
     return found.get("name") or found.get("terminal_title_stripped") or found["pane_id"]
 
 
+def unadopted(reg: dict, agents: list[dict]) -> list[str]:
+    """The live Claude sessions without an open assignment, by what names them."""
+    others = _others(reg, agents)
+    taken = [herdr_api.resolve(a, others) for a in _open(reg).values()]
+    return [f"- {one_line(_name(a), WIDTHS[1])} (pane {a['pane_id']}, {a.get('agent_status')})"
+            for a in others if a.get("agent") == "claude" and a not in taken]
+
+
+def full(aid: str, assignment: dict) -> str:
+    """Everything recorded about one assignment."""
+    lines = [f"{aid} {one_line(assignment['title'], EVENT_WIDTH)}",
+             f"state: {assignment['state']}",
+             f"project: {assignment['project'] or '-'}",
+             f"session: {assignment['agent'] or '-'} (pane {assignment['pane_id'] or '-'}, "
+             f"id {assignment['session_id'] or '-'})",
+             f"stage: {one_line(assignment['stage'], EVENT_WIDTH) or '-'}",
+             f"waits for: {one_line(assignment['waits_for'], EVENT_WIDTH) or '-'}",
+             f"request, in the owner's words: {_verbatim(assignment['words']) or '-'}",
+             "", "Approvals:"]
+    lines += [f'{a["date"]}: "{_verbatim(a["words"])}" (covers: {_verbatim(a["covers"])})'
+              for a in assignment["approvals"]]
+    lines += ["", "Questions:"]
+    lines += [f"question {q['seq']} ({'open' if q['answered_at'] is None else 'answered'}): "
+              f"{_verbatim(q['text'])}" for q in assignment["questions"]]
+    lines += ["", "Notes:"]
+    lines += [f"{n['kind']}: {_verbatim(n['text'])}" for n in assignment["notes"]]
+    lines += ["", "Messages:"]
+    lines += [f"{m['n']} {m['kind']} ({m['state']}): {m['path']}" for m in assignment["messages"]]
+    return "\n".join(lines)
+
+
 def _render(found: list[tuple[str, ...]]) -> str:
     rows = [HEADERS] + [tuple(map(one_line, row, WIDTHS)) for row in found]
     widths = [max(sum(map(_width, cell)) for cell in column) for column in zip(*rows)]

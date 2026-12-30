@@ -18,6 +18,8 @@ REPORT_STATES = {
 }
 CONDITION_KINDS = ("pane_blocked", "pane_closed", "quiet", "undelivered", "pause_check", "changed")
 WAKE_KINDS = ("question", "blocked", "done", "failed") + CONDITION_KINDS
+# kept for the record only: the owner's words behind a key pressed in a dialog
+RECORD_KINDS = ("answer",)
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
 APPROVAL_SECTION = """
@@ -206,7 +208,7 @@ def _apply_pending(reg: dict) -> None:
 
 def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
               pane: str | None = None, key: str | None = None) -> int:
-    _check_kind(kind, (*REPORT_STATES, *CONDITION_KINDS))
+    _check_kind(kind, (*REPORT_STATES, *CONDITION_KINDS, *RECORD_KINDS))
 
     def add(reg: dict) -> int:
         assignment = None

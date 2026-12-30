@@ -1,0 +1,8 @@
+{
+  "name": "asystent",
+  "description": "One Claude Code session in herdr as your assistant: it delegates work to other sessions, relays your approvals and answers, watches them and brings you only what needs you",
+  "version": "0.1.0",
+  "author": {
+    "name": "Przemyslaw Hejno"
+  }
+}

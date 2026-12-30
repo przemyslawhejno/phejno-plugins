@@ -12,6 +12,7 @@ from helpers import FakeHerdr, composer_screen
 import deliver
 import herdr_api
 import notifier
+import role
 import store
 import waiter
 
@@ -181,7 +182,7 @@ class ClaudePidTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.proc = Path(tmp.name)
-        patcher = mock.patch.object(waiter, "PROC", self.proc)
+        patcher = mock.patch.object(role, "PROC", self.proc)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -194,12 +195,12 @@ class ClaudePidTest(unittest.TestCase):
         self.process(SHELL, "sh) (odd", CLAUDE)
         self.process(CLAUDE, "claude", 50)
         self.process(50, "claude", 1)
-        self.assertEqual(waiter.claude_pid(), CLAUDE)
+        self.assertEqual(role.claude_pid(), CLAUDE)
 
     def test_none_without_such_an_ancestor(self):
         self.process(os.getpid(), "claude", SHELL)
         self.process(SHELL, "sh", 0)
-        self.assertIsNone(waiter.claude_pid())
+        self.assertIsNone(role.claude_pid())
 
 
 class WaitCase(unittest.TestCase):
@@ -220,7 +221,7 @@ class WaitCase(unittest.TestCase):
         for patcher in (
             mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": tmp.name + "/state"}),
             mock.patch.object(store, "now", lambda: self.clock),
-            mock.patch.object(waiter, "PROC", self.proc),
+            mock.patch.object(role, "PROC", self.proc),
             mock.patch.object(waiter, "pause", self.pause),
             mock.patch.object(notifier, "show", lambda *args: self.notified.append(args)),
             mock.patch.object(deliver, "sleep", lambda seconds: None),

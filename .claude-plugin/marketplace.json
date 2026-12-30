@@ -41,6 +41,12 @@
       "source": "./status-report",
       "description": "Owner reports for long sessions: progress on request, on a schedule and per release (overall % to release, expected finish, tasks in progress with stage and time left, what delays them), and open questions asked one by one as choices with a recommendation and a sketch or frame where it helps",
       "version": "0.3.0"
+    },
+    {
+      "name": "asystent",
+      "source": "./asystent",
+      "description": "One Claude Code session in herdr as your assistant: it delegates work to other sessions, relays your approvals and answers, watches them and brings you only what needs you",
+      "version": "0.1.0"
     }
   ]
 }
