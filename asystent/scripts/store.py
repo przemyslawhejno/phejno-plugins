@@ -62,7 +62,7 @@ def load() -> dict:
         text = (state_dir() / "register.json").read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"schema": 1, "assistant": None, "assignments": {}, "watcher": None,
-                "woken": {}, "acked": []}
+                "woken": {}, "acked": [], "applied": 0}
     try:
         return json.loads(text)
     except ValueError as error:
@@ -80,6 +80,7 @@ def update(fn: Callable[[dict], T]) -> T:
     """Runs fn on the register under the lock; nothing is saved if it raises. Not reentrant."""
     with _locked():
         reg = load()
+        _apply_pending(reg)
         result = fn(reg)
         _write(state_dir() / "register.json",
                json.dumps(reg, ensure_ascii=False, indent=2) + "\n")
@@ -154,6 +155,8 @@ def _append_event(event: dict) -> None:
             if log.read(1) != b"\n":
                 line = b"\n" + line
         log.write(line)
+        log.flush()
+        os.fsync(log.fileno())
 
 
 def _apply_report(assignment: dict, event: dict) -> None:
@@ -164,10 +167,18 @@ def _apply_report(assignment: dict, event: dict) -> None:
         assignment["questions"].append({"seq": event["seq"], "text": text, "answered_at": None})
     elif kind == "progress":
         assignment["stage"] = text
-    if kind == "paused":
-        assignment["waits_for"] = text
-    elif REPORT_STATES[kind] != "waiting":
-        assignment["waits_for"] = ""
+    assignment["waits_for"] = text if kind == "paused" else ""
+
+
+def _apply_pending(reg: dict) -> None:
+    """Applies what a writer that died between the log and the register left out."""
+    for event in _events():
+        if event["seq"] <= reg["applied"]:
+            continue
+        assignment = reg["assignments"].get(event["aid"])
+        if event["kind"] in REPORT_STATES and assignment:
+            _apply_report(assignment, event)
+        reg["applied"] = event["seq"]
 
 
 def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
@@ -183,11 +194,15 @@ def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
             for event in events:
                 if event["key"] == key:
                     return event["seq"]
-        event = {"seq": max((e["seq"] for e in events), default=0) + 1, "time": now(),
+        # the log can be shorter than the register after a power loss
+        last = max([reg["applied"], *reg["acked"], *map(int, reg["woken"]),
+                    *(e["seq"] for e in events)])
+        event = {"seq": last + 1, "time": now(),
                  "aid": aid, "kind": kind, "text": text, "file": file, "pane": pane, "key": key}
         _append_event(event)
         if kind in REPORT_STATES:
             _apply_report(assignment, event)
+        reg["applied"] = event["seq"]
         return event["seq"]
 
     return update(add)

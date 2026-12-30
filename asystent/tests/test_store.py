@@ -223,6 +223,11 @@ class EventTest(StoreTest):
         store.add_event("A1", "progress", "merge")
         self.assertEqual(("merge", ""),
                          (self.assignment()["stage"], self.assignment()["waits_for"]))
+        for kind in ("received", "question", "blocked", "done", "failed"):
+            with self.subTest(kind):
+                store.add_event("A1", "paused", "na CI")
+                store.add_event("A1", kind, "x")
+                self.assertEqual("", self.assignment()["waits_for"])
 
     def test_condition_events_leave_the_assignment_alone(self):
         before = self.assignment()
@@ -230,6 +235,35 @@ class EventTest(StoreTest):
                      "pause_check", "changed"):
             store.add_event("A1", kind, "x")
         self.assertEqual(before, self.assignment())
+
+    def crash_after_append(self, *args, **kwargs):
+        with mock.patch.object(store, "_write", side_effect=OSError), self.assertRaises(OSError):
+            store.add_event(*args, **kwargs)
+
+    def test_retry_with_the_same_key_applies_a_report_lost_in_a_crash(self):
+        self.crash_after_append("A1", "question", "który?", key="q")
+        self.assertEqual(1, store.add_event("A1", "question", "który?", key="q"))
+        self.assertEqual("waiting", self.assignment()["state"])
+        self.assertEqual(1, self.assignment()["last_report"]["seq"])
+        self.assertEqual([1], [q["seq"] for q in store.open_questions("A1")])
+        self.assertEqual([1], self.seqs())
+
+    def test_the_next_locked_call_applies_a_report_lost_in_a_crash(self):
+        self.crash_after_append("A1", "question", "który?")
+        store.answer_question("A1", 1)
+        self.assertEqual("waiting", self.assignment()["state"])
+        self.assertEqual([self.clock], [q["answered_at"] for q in self.assignment()["questions"]])
+
+    def test_sequence_is_not_reused_after_a_lost_log_tail(self):
+        log = self.home / "events.jsonl"
+        for seen in (lambda: (store.mark_woken([1], 1.0), store.ack(1)),
+                     lambda: store.mark_woken([2], 1.0),
+                     lambda: None):
+            store.add_event("A1", "done", "a")
+            seen()
+            log.write_bytes(b"")
+        self.assertEqual(4, store.add_event("A1", "done", "b"))
+        self.assertEqual([4], self.seqs())
 
     def test_truncated_last_line_is_skipped(self):
         store.add_event("A1", "progress", "a")
