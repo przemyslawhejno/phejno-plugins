@@ -779,7 +779,21 @@ class HerdrPluginCommandsTest(Case):
         self.assertEqual(self.press(), [["agent", "focus", "w1:p0"]])
         store.update(lambda reg: reg["assistant"].update(socket="/elsewhere.sock"))
         self.fails("focus", "--assistant", says="another herdr session")
+        self.assertEqual(self.notified, [])  # in a terminal the error is there to read
+        with mock.patch.dict(os.environ, {"HERDR_PLUGIN_ACTION_ID": "open"}):
+            self.fails("focus", "--assistant", says="another herdr session")
+        self.assertEqual(self.notified, [(
+            "Asystent", "Nie udało się przejść do asystenta: działa w innej sesji herdr.",
+            "", "focus")])
         self.assertEqual(self.calls("tab", "create"), [])
+
+    def test_any_failure_of_the_key_is_told_and_a_failing_notification_changes_nothing(self):
+        self.herdr.respond("tab", "create", error="server_gone")
+        with mock.patch.dict(os.environ, {"HERDR_PLUGIN_ACTION_ID": "open"}):
+            self.fails("focus", "--assistant", says="server_gone")
+            self.assertIn("server_gone", self.notified[0][1])
+            with mock.patch.object(notifier, "show", side_effect=OSError("no python")):
+                self.fails("focus", "--assistant", says="server_gone")
 
     def test_with_no_workspace_open_one_is_made_for_the_assistant(self):
         self.herdr.respond("tab", "create", error="workspace_not_found")

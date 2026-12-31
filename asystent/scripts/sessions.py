@@ -32,6 +32,7 @@ NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 START_TIMEOUT_S = 40
 # how long a new tab's shell is given to run `claude`
 OPEN_CHECKS, OPEN_CHECK_S = 75, 0.2
+ELSEWHERE = "the assistant runs in another herdr session"
 ADOPTION = """# Reporting to the assistant
 
 An assistant (another Claude session, not the owner) now coordinates the owner's sessions.
@@ -221,7 +222,7 @@ def bring_assistant() -> None:
         elif assistant and role.running(assistant):
             # its tab shows another conversation now; a new one could not take the role
             if assistant["socket"] != herdr_api.socket_path():
-                raise Refused("the assistant runs in another herdr session")
+                raise Refused(ELSEWHERE)
             herdr_api.focus(assistant["pane_id"])
         elif opened and opened["socket"] == herdr_api.socket_path() \
                 and opened["claude_pid"] in _claudes(opened["pane_id"]):

@@ -413,10 +413,18 @@ def show(args) -> None:
 
 
 def focus(args) -> None:
-    if args.assistant:
-        sessions.bring_assistant()
-    else:
+    if not args.assistant:
         sessions.bring_owner(args.target)
+        return
+    try:
+        sessions.bring_assistant()
+    except Exception as error:
+        # herdr's key runs this with no terminal: the error line would go to a log only
+        if os.environ.get("HERDR_PLUGIN_ACTION_ID"):
+            reason = "działa w innej sesji herdr." if str(error) == sessions.ELSEWHERE \
+                else view.one_line(str(error), 200)
+            role.tell("", f"Nie udało się przejść do asystenta: {reason}", "focus")
+        raise
 
 
 @contextmanager

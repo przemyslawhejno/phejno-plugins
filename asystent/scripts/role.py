@@ -282,16 +282,16 @@ def release_left(hook_input: dict) -> None:
             or session_id == assistant["session_id"] or not _own(assistant, claude_pid()):
         return
     store.update(lambda reg: reg.update(watcher=None))
-    _tell(session_id, LEFT, "left")
+    tell(session_id, LEFT, "left")
 
 
 def tell_takeover(assistant: dict) -> bool:
     """Tells the owner that the role has moved; False when that could not be done."""
     body = f"Rolę asystenta przejęła inna sesja (panel {assistant.get('pane_id') or '-'})."
-    return _tell(assistant["session_id"], body, "takeover")
+    return tell(assistant["session_id"], body, "takeover")
 
 
-def _tell(session_id: str, body: str, slot: str) -> bool:
+def tell(session_id: str, body: str, slot: str) -> bool:
     try:
         import notifier
 
