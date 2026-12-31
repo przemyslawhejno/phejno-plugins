@@ -66,7 +66,7 @@ State is kept in `~/.local/state/asystent` (or `$ASYSTENT_HOME`), outside your p
 
 ## What you still do in other tabs
 
-- Permission prompts and folder-trust prompts: the assistant takes you there and never answers them.
+- Permission prompts and folder-trust prompts: the assistant takes you there and never answers them. The first `open` in a repository Claude Code has not been told to trust, also one under a trusted folder, stops at its trust prompt: answer it in that tab, and the brief is typed after that.
 - Dialogs it cannot answer (multiple choice, several questions at once), and any dialog in a session it has not adopted.
 - Anything a session or its permission check will not do on your relayed approval.
 

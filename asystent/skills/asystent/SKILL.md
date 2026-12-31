@@ -75,6 +75,7 @@ A wake-up lists events. For each: read (`asystent show <aid>` gives the full tex
 
 - Before work starts, agree the requirements with the owner, say that the yes carries them to release, and get an explicit yes. For a small change one or two sentences of your reading are enough.
 - Record it with `asystent approve <aid> --words '<the owner's exact words>' --covers '<what was agreed>'`. The request itself, silence or an older yes is not an approval.
+- In `--covers` put exclusions and conditions first: a long one is cut at its end in the line typed to the session.
 - An approval covers only what it was given for. Never infer it, widen it or carry it to another assignment.
 - New or changed requirements need a new yes; `--covers` then states all the requirements as now agreed, not only the change. While `show` says the brief is `queued`: `asystent drop <aid> <n>` (the brief's number), `approve`, write the brief again, `brief`. Once it has been typed: `approve`, then `send` the changes.
 - The program types the approval into the session, quoted and marked as relayed by you. Never present yourself as the owner. When a session or permission check does not accept it, `approve` nothing again, send nothing again and never work around it: tell the owner which step of which session needs them and, once they are ready, `asystent focus <session>`; they give the approval there, the session reports it and the work goes on.
