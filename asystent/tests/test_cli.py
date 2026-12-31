@@ -707,10 +707,11 @@ class CommandTest(Case):
         self.ok("send", "A1", "--text", "x")
         store.set_message("A1", 2, state="sent")
         out = self.ok("withdraw", "A1")
-        self.assertIn("Dropped, never typed: message A1/3 (brief), message A1/4 (approval).", out)
+        self.assertIn("Dropped every message still waiting, never typed: message A1/3 (brief), "
+                      "message A1/4 (approval), message A1/5 (message).", out)
         self.assertIn("Typed or being typed: message A1/2 (approval).", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
-                         ["sent", "sent", "dropped", "dropped", "queued"])
+                         ["sent", "sent", "dropped", "dropped", "dropped"])
         self.assertEqual((store.in_force(self.assignment()), self.assignment()["state"]),
                          ([], "draft"))
         self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")

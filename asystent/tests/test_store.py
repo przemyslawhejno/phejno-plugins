@@ -51,8 +51,9 @@ class RegisterTest(StoreTest):
     def test_reading_creates_nothing(self):
         self.assertEqual([], store.unacked())
         reg = store.load()
-        self.assertEqual((1, None, {}, None),
-                         (reg["schema"], reg["assistant"], reg["assignments"], reg["watcher"]))
+        self.assertEqual((None, {}, None),
+                         (reg["assistant"], reg["assignments"], reg["watcher"]))
+        self.assertNotIn("schema", reg)
         self.assertFalse(self.home.exists())
 
     def test_ids_are_sequential_and_survive_reload(self):

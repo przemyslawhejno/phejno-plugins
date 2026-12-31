@@ -274,10 +274,15 @@ def _tying(name: str = "sessions.lock") -> Iterator[None]:
         yield
 
 
-def open_assignment(reg: dict, aid: str) -> dict:
+def known_assignment(reg: dict, aid: str) -> dict:
     assignment = reg["assignments"].get(aid)
     if assignment is None:
         raise Refused(f"unknown assignment: {aid}")
+    return assignment
+
+
+def open_assignment(reg: dict, aid: str) -> dict:
+    assignment = known_assignment(reg, aid)
     if assignment["state"] == "closed":
         raise Refused(f"{aid} is closed")
     return assignment

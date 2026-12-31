@@ -55,7 +55,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 | `pane_blocked` | Dialogs |
 | `pane_closed`, `changed` | The session ended, or another one is in its pane. Same work going on elsewhere: `rebind`. Gone with work left: tell the owner and ask whether they closed it to stop the work. To go on: `brief`, then `open` again; after `changed` the owner first closes the session now in that pane |
 | `quiet` | Stopped without saying why, which never means done. `send` a request to report `paused`, `blocked`, `done` or `failed` with the reason (`progress` only brings this back) |
-| `undelivered` | Tell the owner the message has waited over 15 minutes and why. One that "may not have been submitted" or was not acknowledged: `asystent focus <session>` on the owner's word. Never send the same content again blindly |
+| `undelivered` | Tell the owner the message has waited over 15 minutes and why. One that "may not have been submitted" or was not acknowledged: `asystent focus <session>` on the owner's word. Never send the same content again blindly. An `approval` message with a later `brief` (`show` lists them) needs nothing of this: the brief carries the approval, so send nothing again |
 | `pause_check` | Check what it waits for; if that has cleared, `send` it |
 
 - `rebind` (`asystent rebind <aid> <pane or name>`): confirm each one with the owner first. A new session in the same pane and project cannot be told from one after `/clear`, and it would inherit the approval.
@@ -80,7 +80,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 - New or changed requirements need a new yes; `--covers` then states all the requirements as now agreed, not only the change. While `show` says the brief is `queued`: `asystent drop <aid> <n>` (the brief's number), `approve`, write the brief again, `brief`. Once it has been typed: `approve`, then `send` the changes. A dropped brief does not count as one.
 - The program types the approval into the session, quoted and marked as relayed by you. Never present yourself as the owner. When a session or permission check does not accept it, `approve` nothing again, send nothing again and never work around it: tell the owner which step of which session needs them and, once they are ready, `asystent focus <session>`; they give the approval there, the session reports it and the work goes on.
 - From the approval on, run the assignment to release without further gates: plan approval, technical questions, order of tests, merge, release.
-- The owner withdraws an approval: `asystent withdraw <aid>`. When it says something was typed, `send` the session "stop, change nothing more, then report `failed` with what is left behind" and `close` on that report; otherwise `close`. Work on it goes on only after a new `approve`.
+- The owner withdraws an approval: `asystent withdraw <aid>`. It also drops every message still waiting, whatever its kind; `send` again what still holds. When it says something was typed, `send` the session "stop, change nothing more, then report `failed` with what is left behind" and `close` on that report; otherwise `close`. Work on it goes on only after a new `approve`.
 
 ## Deciding
 

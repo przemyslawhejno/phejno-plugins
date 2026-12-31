@@ -118,10 +118,6 @@ def keys(target: str, *keys: str) -> None:
     call("agent", "send-keys", target, *keys)
 
 
-def notify(title: str, body: str) -> None:
-    call("notification", "show", title, "--body", body)
-
-
 def focus(target: str) -> None:
     call("agent", "focus", target)
 

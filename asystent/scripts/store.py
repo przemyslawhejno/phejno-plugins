@@ -80,7 +80,7 @@ def load() -> dict:
     try:
         text = (state_dir() / "register.json").read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {"schema": 1, "assistant": None, "assignments": {}, "watcher": None,
+        return {"assistant": None, "assignments": {}, "watcher": None,
                 "woken": {}, "acked": [], "applied": 0}
     try:
         return json.loads(text)
@@ -176,20 +176,35 @@ def _withdraw(assignment: dict,
     return dropped, typed
 
 
+def _drop_queued(assignment: dict) -> list[dict]:
+    queued = [m for m in assignment["messages"] if m["state"] == "queued"]
+    for message in queued:
+        message["state"] = "dropped"
+    return queued
+
+
 def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
-    """Takes back every approval of the assignment; returns as `_withdraw` does."""
-    return update(lambda reg: _withdraw(_assignment(reg, aid), lambda approval: True))
+    """Takes back every approval of the assignment and drops every message still waiting.
+
+    Returns the messages dropped, and those typed or being typed with an approval.
+    """
+    def take_back(reg: dict) -> tuple[list[dict], list[dict]]:
+        assignment = _assignment(reg, aid)
+        dropped, typed = _withdraw(assignment, lambda approval: True)
+        dropped += _drop_queued(assignment)
+        return sorted(dropped, key=lambda m: m["n"]), typed
+
+    return update(take_back)
 
 
-def close_assignment(aid: str) -> None:
-    def close(reg: dict) -> None:
+def close_assignment(aid: str) -> list[dict]:
+    """Closes it; returns the messages that will now never be typed."""
+    def close(reg: dict) -> list[dict]:
         assignment = _assignment(reg, aid)
         assignment["state"] = "closed"
-        for message in assignment["messages"]:
-            if message["state"] == "queued":
-                message["state"] = "dropped"
+        return _drop_queued(assignment)
 
-    update(close)
+    return update(close)
 
 
 def note(aid: str, kind: str, text: str) -> None:
@@ -297,8 +312,12 @@ def ack(seq: int) -> None:
     update(add)
 
 
+def unanswered(assignment: dict) -> list[dict]:
+    return [q for q in assignment["questions"] if q["answered_at"] is None]
+
+
 def open_questions(aid: str) -> list[dict]:
-    return [q for q in _assignment(load(), aid)["questions"] if q["answered_at"] is None]
+    return unanswered(_assignment(load(), aid))
 
 
 def answer_question(aid: str, seq: int) -> None:

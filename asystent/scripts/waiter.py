@@ -130,8 +130,7 @@ def _typed(assignment: dict) -> float:
 
 def _quiet_for(reg: dict, assignment: dict, found: dict, now: float) -> float:
     """How long the session has been stopped without a word that explains it."""
-    if (found.get("agent_status") not in STOPPED
-            or any(q["answered_at"] is None for q in assignment["questions"])):
+    if found.get("agent_status") not in STOPPED or store.unanswered(assignment):
         return 0
     report = assignment["last_report"]
     typed = _typed(assignment)

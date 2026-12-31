@@ -70,7 +70,6 @@ class CallTest(FakeCase):
 
     def test_commands(self):
         herdr_api.keys("docs", "1", "enter")
-        herdr_api.notify("Tytuł", "Treść")
         herdr_api.focus("docs")
         herdr_api.label("w1:p1", "A1", "testy w toku")
         herdr_api.label("w1:p1", None, None)
@@ -79,7 +78,6 @@ class CallTest(FakeCase):
             self.herdr.calls(),
             [
                 ["agent", "send-keys", "docs", "1", "enter"],
-                ["notification", "show", "Tytuł", "--body", "Treść"],
                 ["agent", "focus", "docs"],
                 metadata + ["--token", "task=A1", "--token", "stage=testy w toku"],
                 metadata + ["--clear-token", "task", "--clear-token", "stage"],

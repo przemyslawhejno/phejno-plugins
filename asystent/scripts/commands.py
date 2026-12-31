@@ -295,7 +295,7 @@ def withdraw(args) -> None:
     dropped, typed = store.withdraw(args.aid)
     print(f"{args.aid} has no approval in force now.")
     if dropped:
-        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
+        print(f"Dropped every message still waiting, never typed: {_named(args.aid, dropped)}.")
     if typed:
         print(f"Typed or being typed: {_named(args.aid, typed)}. `send` the session: stop, "
               "change nothing more, then report `failed` with what is left behind.")
@@ -304,9 +304,7 @@ def withdraw(args) -> None:
 
 
 def close(args) -> None:
-    dropped = [f"message {args.aid}/{m['n']} ({m['kind']})"
-               for m in store.messages(args.aid) if m["state"] == "queued"]
-    store.close_assignment(args.aid)
+    dropped = store.close_assignment(args.aid)
     pane_id = store.load()["assignments"][args.aid]["pane_id"]
     if pane_id:
         try:
@@ -315,7 +313,7 @@ def close(args) -> None:
             pass  # the pane is often gone by now
     print(f"{args.aid} closed.")
     if dropped:
-        print(f"Dropped, never typed: {', '.join(dropped)}.")
+        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
 
 
 def dialog(args) -> None:
@@ -343,11 +341,10 @@ def answer(args) -> None:
 
 def notify(args) -> None:
     reg = store.load()
-    if args.aid not in reg["assignments"]:
-        raise role.Refused(f"unknown assignment: {args.aid}")
+    assignment = sessions.known_assignment(reg, args.aid)
     if not notifier.can_run():
         raise role.Refused(NO_NOTIFICATIONS)
-    title = view.one_line(reg["assignments"][args.aid]["title"], STAGE_WIDTH)
+    title = view.one_line(assignment["title"], STAGE_WIDTH)
     # a slot of its own: the end of the assistant's turn would replace it
     notifier.show(f"Asystent: {args.aid} {title}", args.text,
                   reg["assistant"]["session_id"], f"notify {args.aid}")
@@ -355,10 +352,7 @@ def notify(args) -> None:
 
 
 def report(args) -> None:
-    reg = store.load()
-    assignment = reg["assignments"].get(args.aid)
-    if assignment is None:
-        raise role.Refused(f"unknown assignment: {args.aid}")
+    assignment = sessions.known_assignment(store.load(), args.aid)
     if len(args.text) > REPORT_LIMIT:
         raise role.Refused(f"the text is over {REPORT_LIMIT} characters: "
                            "put the rest in a file and pass --file")
@@ -441,10 +435,7 @@ def _tell_if_unwatched(aid: str) -> None:
 
 
 def show(args) -> None:
-    assignment = store.load()["assignments"].get(args.aid)
-    if assignment is None:
-        raise role.Refused(f"unknown assignment: {args.aid}")
-    print(view.full(args.aid, assignment))
+    print(view.full(args.aid, sessions.known_assignment(store.load(), args.aid)))
 
 
 def focus(args) -> None:
