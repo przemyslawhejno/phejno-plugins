@@ -112,3 +112,8 @@ Task 11: Ruling: the run never accepts a folder-trust prompt; it only checks tha
 - Q1. A trial in the owner's own herdr from the branch, with the joint click test. Blocks: the click check of R28, then merge and release. Recommended: yes, for one new session, no config change.
 - Q2. A narrow permission rule for the launcher (research/final-review.md, "The permission rule"). Blocks nothing; without it auto mode pauses commands at times. Recommended: decide after the trial.
 - Q3. After the trial: merge to `master`, push, install, switch off herdr's own system notifications, key bindings.
+
+## 2026-12-31 install
+Owner: "zainstaluj asystenta na stałe". Installed for the user from a local copy of the branch (code 03d2695): marketplace `phejno-local` in `/home/przemyslaw-hejno/.local/share/phejno-local-plugins`, plugin `asystent@phejno-local` 0.1.0.
+Ruling: a local copy, not GitHub — the merge to `master` and the push are not approved yet — at the release uninstall `asystent@phejno-local`, remove the marketplace `phejno-local` and its folder, install `asystent@phejno-plugins`. The copy does not follow the branch: a fix needs a new copy.
+Not done, still open in Q1 and Q3: the click check, herdr plugin and keys, herdr's own notifications, merge, push.
