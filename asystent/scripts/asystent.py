@@ -56,6 +56,7 @@ def parser():
     sub.add_argument("text")
     add("ack").add_argument("seq", type=int)
     add("drop", "aid").add_argument("n", type=int)
+    add("withdraw", "aid")
     add("close", "aid")
     add("dialog", "target")
     sub = add("answer", "target")

@@ -18,7 +18,7 @@ The plugin adds no permission rules and does not edit herdr's configuration.
 
 ## First use
 
-1. Open a new herdr tab for the assistant, in a folder where no other assignment runs, and start `claude`.
+1. Open a herdr tab of its own for the assistant and start `claude`.
 2. Run `/asystent:start`. It lists the sessions already running; name those it should take over. Nothing is restarted, and it types nothing into the others.
 3. Say what you want done, answer its summary of the requirements with a yes, and ask "jaki progress?" whenever you like.
 

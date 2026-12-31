@@ -201,6 +201,7 @@ class GateTest(Case):
         ("answer", "w1:p1", "--fingerprint", "f", "--key", "1", "--owner-words", "tak"),
         ("notify", "A1", "x"),
         ("drop", "A1", "1"),
+        ("withdraw", "A1"),
     )
 
     def test_every_assistant_command_is_refused_to_another_session(self):
@@ -567,16 +568,38 @@ class CommandTest(Case):
     def test_dropping_a_brief_leaves_its_approval(self):
         aid = self.approved()
         self.ok("brief", aid, "--file", self.file("b.md"))
-        self.assertIn("stays recorded and in force; only `close` ends it.",
+        self.assertIn("stays recorded and in force; `withdraw A1` withdraws it.",
                       self.ok("drop", aid, "1"))
         self.ok("brief", aid, "--file", self.file("b.md"))
         store.add_message(aid, "approval", "b")
-        self.assertIn("stays recorded and in force; `drop A1 3` withdraws it.",
-                      self.ok("drop", aid, "2"))
+        self.ok("drop", aid, "2")
         store.set_message(aid, 3, state="sent")
         self.fails("drop", aid, "3",
-                   says="The approval it carries stays in force: only `close` ends it")
+                   says="The approval it carries stays in force: `withdraw A1` withdraws it")
         self.assertEqual(len(store.in_force(self.assignment(aid))), 1)
+
+    def test_withdraw_ends_every_approval_and_says_whether_one_was_typed(self):
+        self.worker(state="approved")
+        self.herdr.set_screen("w1:p1", DRAFT)
+        self.ok("approve", "A1", "--words", "rób", "--covers", "eksport")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.ok("approve", "A1", "--words", "wydawaj", "--covers", "wydanie")
+        self.ok("send", "A1", "--text", "x")
+        store.set_message("A1", 1, state="sent")
+        out = self.ok("withdraw", "A1")
+        self.assertIn("Dropped, never typed: message A1/2 (brief), message A1/3 (approval).", out)
+        self.assertIn("Typed or being typed: message A1/1 (approval).", out)
+        self.assertEqual([m["state"] for m in store.messages("A1")],
+                         ["sent", "dropped", "dropped", "queued"])
+        self.assertEqual((store.in_force(self.assignment()), self.assignment()["state"]),
+                         ([], "draft"))
+        self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")
+        self.ok("approve", "A1", "--words", "jednak rób", "--covers", "eksport")
+        self.assertEqual(len(store.in_force(self.assignment())), 1)
+
+        aid = self.approved()
+        self.ok("brief", aid, "--file", self.file("b.md"))
+        self.assertIn("Nothing carrying an approval was typed.", self.ok("withdraw", aid))
 
     def test_what_sessions_wrote_is_marked_as_data_and_cannot_draw_lines_of_its_own(self):
         self.worker()

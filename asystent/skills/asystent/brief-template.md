@@ -42,22 +42,22 @@ Merge and release are covered when the project's own gate and tests are green. S
 
 ## Shared machines and other sessions
 
-Follow the project's rules for test machines and releases (`docs/watch.md` and the board it names, when they exist). The assistant may set an order between sessions: follow it.
+Follow the project's rules for test machines and releases (`docs/watch.md` and the board it names, when they exist). The assistant may set an order between sessions: follow it. Order for this assignment: <who goes first, or none>.
 
 ## How to report
 
-Run these from any folder. Report when a phase changes, not on routine steps. A question carries the options and your recommendation. Write the quoted texts in Polish: the owner reads them.
+Run these from any folder. Report when a phase changes, not on routine steps. A question carries the options and your recommendation. Write the quoted texts in Polish: the owner reads them. Keep them in single quotes; for text with quotes or several lines, write it to a file, pass `--file <path>` and keep the quoted text short.
 
 Every line starting `[asystent <aid>/<n>]` is a message: first report it `received` with its `<n>`. Carry out each message number once.
 
 ```bash
-<state>/bin/asystent report <aid> received "<one line>" --message <n>
-<state>/bin/asystent report <aid> progress "<the stage you are at>"
-<state>/bin/asystent report <aid> question "<question; options; your recommendation>"
-<state>/bin/asystent report <aid> blocked "<what stops you>"
-<state>/bin/asystent report <aid> paused "<what you wait for>"
-<state>/bin/asystent report <aid> done "<what was done; commit id>"   # or --file <path>, --tag <tag>
-<state>/bin/asystent report <aid> failed "<why>"
+<state>/bin/asystent report <aid> received '<one line>' --message <n>
+<state>/bin/asystent report <aid> progress '<the stage you are at>'
+<state>/bin/asystent report <aid> question '<question; options; your recommendation>'
+<state>/bin/asystent report <aid> blocked '<what stops you>'
+<state>/bin/asystent report <aid> paused '<what you wait for>'
+<state>/bin/asystent report <aid> done '<what was done; commit id>'   # or --file <path>, --tag <tag>
+<state>/bin/asystent report <aid> failed '<why>'
 ```
 
 `--file <path>` attaches a report file to any of them; use it for anything long.

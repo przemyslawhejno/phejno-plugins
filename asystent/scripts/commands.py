@@ -218,11 +218,8 @@ def _numbers(seqs: list[int]) -> str:
     return ", ".join(f"#{seq}" for seq in seqs)
 
 
-def _ending(aid: str, message: dict) -> str:
-    """How the approval a message carries can still be ended."""
-    other = next((m["n"] for m in store.messages(aid) if m["kind"] == "approval"
-                  and m["state"] == "queued" and m["approval"] == message["approval"]), None)
-    return f"`drop {aid} {other}` withdraws it" if other else "only `close` ends it"
+def _named(aid: str, found: list[dict]) -> str:
+    return ", ".join(f"message {aid}/{m['n']} ({m['kind']})" for m in found)
 
 
 def drop(args) -> None:
@@ -235,27 +232,37 @@ def drop(args) -> None:
             raise
         kept = ""
         if "approval" in found and "withdrawn" not in found["approval"]:
-            kept = f". The approval it carries stays in force: {_ending(args.aid, found)}"
+            kept = (f". The approval it carries stays in force: `withdraw {args.aid}` "
+                    "withdraws it")
         raise role.Refused(f"too late: {name} is {found['state']}, so it cannot be taken back; "
                            f"send a correction{kept}") from None
     print(f"{name} dropped; it will not be typed.")
     if message["kind"] == "brief":
         print("The approval it carried stays recorded and in force; "
-              f"{_ending(args.aid, message)}.")
+              f"`withdraw {args.aid}` withdraws it.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")
-
-    def named(found: list[dict]) -> str:
-        return ", ".join(f"message {args.aid}/{m['n']} ({m['kind']})" for m in found)
-
     if dropped:
-        print(f"Dropped with it, carrying the same approval: {named(dropped)}.")
+        print(f"Dropped with it, carrying the same approval: {_named(args.aid, dropped)}.")
     if typed:
-        print(f"It is typed or being typed in {named(typed)}: "
+        print(f"It is typed or being typed in {_named(args.aid, typed)}: "
               "tell the session it no longer holds.")
     if not store.in_force(_assignment(args.aid)):
         print(f"{args.aid} has no approval in force now.")
+
+
+def withdraw(args) -> None:
+    _assignment(args.aid)
+    dropped, typed = store.withdraw(args.aid)
+    print(f"{args.aid} has no approval in force now.")
+    if dropped:
+        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
+    if typed:
+        print(f"Typed or being typed: {_named(args.aid, typed)}. `send` the session: stop, "
+              "change nothing more, then report `failed` with what is left behind.")
+    else:
+        print("Nothing carrying an approval was typed.")
 
 
 def close(args) -> None:
@@ -435,9 +442,10 @@ def machine(args) -> None:
 COMMANDS = {
     "start": start, "new": new, "approve": approve, "brief": brief, "open": open_,
     "adopt": adopt, "rebind": rebind, "send": send, "note": note, "ack": ack, "close": close,
-    "drop": drop,
+    "drop": drop, "withdraw": withdraw,
     "dialog": dialog, "answer": answer, "notify": notify, "report": report, "show": show,
     "focus": focus, "table": table, "machine": machine,
 }
 ASSISTANT_ONLY = ("new", "approve", "brief", "open", "adopt", "rebind", "send", "note", "ack",
-                  "close", "drop", "dialog", "answer", "notify")
+                  "close", "drop",
+                  "withdraw", "dialog", "answer", "notify")

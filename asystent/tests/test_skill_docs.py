@@ -106,6 +106,9 @@ class SkillDocsTest(unittest.TestCase):
         kinds = re.findall(r"bin/asystent report <aid> ([a-z]+)", read(TEMPLATE))
         self.assertEqual(kinds[0], "received")
         self.assertEqual(set(kinds), set(store.REPORT_STATES))
+        # in double quotes the shell would change `$` and backticks in the worker's text
+        self.assertEqual([line for line in read(TEMPLATE).splitlines()
+                          if "bin/asystent report" in line and '"' in line], [])
 
     def test_headings_in_order(self):
         self.assertEqual([h.split(":")[0] for h in headings(SKILL)], SKILL_SECTIONS)

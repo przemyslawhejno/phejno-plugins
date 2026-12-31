@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -359,14 +360,17 @@ class FlushTest(DeliverCase):
         read = herdr_api.screen
 
         def blocked(*_, **__):
-            store.drop_message(aid, 2)
+            take_back(aid)
             raise herdr_api.HerdrError("agent_blocked")
 
         # what the recheck reads, or herdr refusing the prompt itself
         cases = {"the recheck holds it": DRAFT, "the recheck lets it pass": EMPTY,
                  "herdr refuses it": None}
-        for case, frame in cases.items():
-            with self.subTest(case):
+        typed = []
+        ways = {"drop of the approval message": lambda aid: store.drop_message(aid, 2),
+                "withdraw": lambda aid: typed.append([m["n"] for m in store.withdraw(aid)[1]])}
+        for (way, take_back), (case, frame) in itertools.product(ways.items(), cases.items()):
+            with self.subTest(way=way, case=case):
                 aid = self.new()
                 store.approve(aid, "rób", "eksport")
                 store.add_message(aid, "brief", "a")
@@ -375,7 +379,7 @@ class FlushTest(DeliverCase):
                 def screen_read(pane_id):
                     if frame is None or self.states(aid)[0] != "sending":
                         return read(pane_id)
-                    store.drop_message(aid, 2)
+                    take_back(aid)
                     return frame
 
                 with mock.patch.object(herdr_api, "screen", screen_read), mock.patch.object(
@@ -384,6 +388,8 @@ class FlushTest(DeliverCase):
                 self.assertEqual(self.states(aid), ["dropped", "dropped"])
                 self.assertEqual(deliver.flush(aid), "nothing")
                 self.assertEqual(self.typed(), [])
+        # the brief was in `sending`, so whether it gets typed could not yet be told
+        self.assertEqual(typed, [[1]] * len(cases))
 
     def flush_at_once(self, *aids) -> list:
         """One process per assignment id, their composer checks overlapping."""
