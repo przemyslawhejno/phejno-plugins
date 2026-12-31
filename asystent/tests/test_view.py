@@ -1,30 +1,25 @@
 from __future__ import annotations
 
 import os
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeHerdr
+import helpers
+from helpers import Case, FakeHerdr
 
 import store
 import view
 
 
 def agent(pane, session, status="working", **more):
-    return {"pane_id": pane, "agent_status": status, "agent_session": {"value": session},
-            "focused": False, **more}
+    return helpers.agent(pane, session, status, focused=False, **more)
 
 
-class Case(unittest.TestCase):
+class ViewCase(Case):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = os.path.join(tmp.name, "state")
-        env = mock.patch.dict(os.environ, {"ASYSTENT_HOME": self.home})
-        env.start()
-        self.addCleanup(env.stop)
+        self.home = str(self.temp_dir() / "state")
+        self.patch(mock.patch.dict(os.environ, {"ASYSTENT_HOME": self.home}))
 
     def assignment(self, title="#707", name="wymiary", session="s1", pane="p1"):
         aid = store.new_assignment(title, "/proj", "zrób to")
@@ -33,7 +28,7 @@ class Case(unittest.TestCase):
         return aid
 
 
-class TableTest(Case):
+class TableTest(ViewCase):
     def rows(self, agents, later=0):
         lines = view.table(store.load(), agents, store.now() + later).splitlines()
         starts = [lines[0].index(h) for h in
@@ -124,7 +119,7 @@ class TableTest(Case):
         self.assertEqual(header.index("Czeka na"), row.index("-") + 1)
 
 
-class DigestTest(Case):
+class DigestTest(ViewCase):
     def digest(self, agents=()):
         return view.digest(store.load(), list(agents), store.now())
 
@@ -209,7 +204,8 @@ class DigestTest(Case):
         self.assertIn("2 oldest notes left out", text)
 
     def test_a_long_table_is_cut_and_says_so(self):
-        agents = [agent(f"p{n}", f"s{n}", name=f"sesja-{n}") for n in range(200)]
+        # over twice what the table's limit holds
+        agents = [agent(f"p{n}", f"s{n}", name=f"sesja-{n}") for n in range(100)]
         text = self.digest(agents)
         self.assertLess(len(text), 6000)
         self.assertRegex(text, r"\d+ table rows left out: run `asystent table`")
@@ -227,7 +223,7 @@ class DigestTest(Case):
         self.assertIn("z-oknem", table)
 
 
-class MachineTest(Case):
+class MachineTest(ViewCase):
     def setUp(self):
         super().setUp()
         self.fake = FakeHerdr()
@@ -237,15 +233,15 @@ class MachineTest(Case):
         (root / "meminfo").write_text("MemTotal: 32000000 kB\nMemAvailable:    8388608 kB\n")
         self.supplies = root / "power"
         self.supplies.mkdir()
-        for patch in (
+        for patcher in (
             mock.patch.dict(os.environ, self.fake.env),
+            self.fake.in_process(),
             mock.patch.object(view, "LOADAVG", root / "loadavg"),
             mock.patch.object(view, "MEMINFO", root / "meminfo"),
             mock.patch.object(view, "POWER_SUPPLY", self.supplies),
             mock.patch.object(view.os, "cpu_count", return_value=12),
         ):
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.patch(patcher)
 
     def supply(self, name, **values):
         folder = self.supplies / name

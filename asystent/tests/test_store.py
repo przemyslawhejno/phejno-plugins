@@ -4,16 +4,15 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS))
 
-import store  # noqa: E402
+from helpers import SCRIPTS, Case
+
+import store
 
 ADD_25 = """
 import sys
@@ -24,24 +23,15 @@ for i in range(25):
 """
 
 
-class StoreTest(unittest.TestCase):
+class StoreTest(Case):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name) / "state"
-        env = mock.patch.dict(os.environ, {"ASYSTENT_HOME": str(self.home)})
-        env.start()
-        self.addCleanup(env.stop)
+        self.home = self.temp_dir() / "state"
+        self.patch(mock.patch.dict(os.environ, {"ASYSTENT_HOME": str(self.home)}))
         self.clock = 1_000_000.0
-        clock = mock.patch.object(store, "now", lambda: self.clock)
-        clock.start()
-        self.addCleanup(clock.stop)
+        self.patch(mock.patch.object(store, "now", lambda: self.clock))
 
     def new(self) -> str:
         return store.new_assignment("Tytuł", "/repo", "zrób to")
-
-    def assignment(self, aid="A1") -> dict:
-        return store.load()["assignments"][aid]
 
     def seqs(self) -> list:
         return [e["seq"] for e in store.unacked()]
@@ -228,7 +218,7 @@ class EventTest(StoreTest):
         self.new()
 
     def test_parallel_writers_get_one_sequence(self):
-        procs = [subprocess.Popen([sys.executable, "-c", ADD_25, str(SCRIPTS), str(p)])
+        procs = [subprocess.Popen([sys.executable, "-c", ADD_25, SCRIPTS, str(p)])
                  for p in range(4)]
         self.assertEqual([0] * 4, [p.wait(timeout=60) for p in procs])
         lines = (self.home / "events.jsonl").read_text(encoding="utf-8").splitlines()

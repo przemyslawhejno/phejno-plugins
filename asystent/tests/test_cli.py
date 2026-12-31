@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import termios
 import threading
 import unittest
@@ -16,7 +15,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from helpers import SCRIPTS, FakeHerdr, composer_screen
+import helpers
+from helpers import SCRIPTS, HerdrCase, composer_screen
 
 import asystent
 import commands
@@ -38,25 +38,17 @@ OFFER = "/asystent:start"
 
 
 def agent(pane="w1:p0", session="me", name=None, status="idle", **fields):
-    found = {"agent": "claude", "pane_id": pane, "agent_status": status, "focused": False,
-             "state_change_seq": 1, **fields}
-    if name:
-        found["name"] = name
-    if session:
-        found["agent_session"] = {"value": session}
-    return found
+    return helpers.agent(pane, session, status, name=name,
+                         **{"focused": False, "state_change_seq": 1, **fields})
 
 
 ME = agent()
 
 
-class Case(unittest.TestCase):
+class Case(HerdrCase):
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        super().setUp()
+        self.tmp = self.temp_dir()
         self.project = str(self.tmp / "projekt")
         os.mkdir(self.project)
         self.home = self.tmp / "state"
@@ -66,11 +58,11 @@ class Case(unittest.TestCase):
         for pid in (CLAUDE, WORKER, OTHER):
             self.process(pid)
         for patcher in (
+            # "C": argparse otherwise looks for translations of its texts at every command
             mock.patch.dict(os.environ, {
                 **self.herdr.env, "ASYSTENT_HOME": str(self.home), "HERDR_ENV": "1",
-                "HERDR_PANE_ID": "w1:p0", "CLAUDE_CODE_SESSION_ID": "me"}),
-            mock.patch.object(herdr_api, "subprocess", mock.Mock(
-                run=self.herdr.run, TimeoutExpired=subprocess.TimeoutExpired)),
+                "HERDR_PANE_ID": "w1:p0", "CLAUDE_CODE_SESSION_ID": "me", "LANGUAGE": "C"}),
+            self.herdr.in_process(),
             mock.patch.object(store, "now", lambda: self.clock),
             mock.patch.object(deliver, "sleep", lambda _: None),
             mock.patch.object(sessions, "sleep", lambda _: None),
@@ -80,8 +72,7 @@ class Case(unittest.TestCase):
             mock.patch.object(notifier, "subprocess", mock.Mock(
                 Popen=self.spawn, DEVNULL=subprocess.DEVNULL)),
         ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.patch(patcher)
         self.herdr.set_agents([ME])
 
     def process(self, pid, start=100, parent=1, name="claude"):
@@ -126,12 +117,6 @@ class Case(unittest.TestCase):
     def hook(self, command, session="me", pane="w1:p0", claude=None, env=None, **fields):
         return self.run_cli(command, pane=pane, claude=claude, session=env,
                             stdin=json.dumps({"session_id": session, **fields}))
-
-    def assignment(self, aid="A1") -> dict:
-        return store.load()["assignments"][aid]
-
-    def calls(self, *prefix) -> list:
-        return [c for c in self.herdr.calls() if c[:len(prefix)] == list(prefix)]
 
     def file(self, name, text="treść\n") -> str:
         path = self.tmp / name

@@ -4,13 +4,10 @@ from __future__ import annotations
 import json
 import re
 import unittest
-from pathlib import Path
 
-import helpers  # noqa: F401  (puts scripts/ on the path)
+from helpers import PLUGIN
 
 import asystent
-
-PLUGIN = Path(__file__).resolve().parents[1]
 
 
 def manifest() -> dict:

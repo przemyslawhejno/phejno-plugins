@@ -4,28 +4,23 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import FakeHerdr
+import helpers
+from helpers import HerdrCase
 
 import herdr_api
 from herdr_api import Events, HerdrError
 
 
 def agent(pane_id, session=None, name=None, status="idle"):
-    found = {"agent": "claude", "pane_id": pane_id, "agent_status": status}
-    if session:
-        found["agent_session"] = {"value": session}
-    if name:
-        found["name"] = name
-    return found
+    return helpers.agent(pane_id, session, status, name=name)
 
 
-class FakeCase(unittest.TestCase):
+class FakeCase(HerdrCase):
+    """Runs the stub binary as a process: this is the client itself under test."""
+
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        patcher = mock.patch.dict(os.environ, self.herdr.env)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        super().setUp()
+        self.patch(mock.patch.dict(os.environ, self.herdr.env))
 
 
 class CallTest(FakeCase):

@@ -5,17 +5,16 @@ import shlex
 import unittest
 from pathlib import Path
 
-import helpers  # noqa: F401  (puts scripts/ on the path)
+from helpers import PLUGIN
 
 import asystent
 import commands
 import store
 
-ROOT = Path(__file__).resolve().parent.parent
-SKILL = ROOT / "skills" / "asystent" / "SKILL.md"
+SKILL = PLUGIN / "skills" / "asystent" / "SKILL.md"
 TEMPLATE = SKILL.parent / "brief-template.md"
-START = ROOT / "commands" / "start.md"
-README = ROOT / "README.md"
+START = PLUGIN / "commands" / "start.md"
+README = PLUGIN / "README.md"
 DOCS = (SKILL, TEMPLATE, START, README)
 
 # a command is only ever written as code: after the launcher's or the script's name
@@ -85,14 +84,14 @@ class SkillDocsTest(unittest.TestCase):
     def test_command_lines_parse(self):
         lines = [line for path in DOCS for piece in code(path) if "\n" in piece
                  for line in piece.splitlines() if "asystent" in line.split("--")[0]]
-        parsed = 0
+        parsed, parser = 0, asystent.parser()
         for line in lines:
             words = shlex.split(re.sub(r"<[^<>]*>", "1", line), comments=True)
             at = next((i for i, w in enumerate(words)
                        if w.endswith(("asystent", "asystent.py"))), None)
             if at is not None and len(words) > at + 1:
                 with self.subTest(line=line):
-                    asystent.parser().parse_args(words[at + 1:])
+                    parser.parse_args(words[at + 1:])
                     parsed += 1
         self.assertGreater(parsed, 10)
 
