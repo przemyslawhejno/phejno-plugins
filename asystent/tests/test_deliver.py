@@ -491,7 +491,9 @@ class FlushTest(DeliverCase):
         for case, frame in cases.items():
             with self.subTest(case):
                 self.herdr.set_screen("w1:p1", EMPTY)
-                aid = self.queued()
+                aid = self.new()
+                seq = store.add_event(aid, "question", "który?")
+                store.add_message(aid, "message", "treść", answers=seq)
                 before = len(self.typed())
 
                 def screen_read(pane_id):
@@ -504,6 +506,7 @@ class FlushTest(DeliverCase):
                         herdr_api, "prompt", blocked if frame is None else herdr_api.prompt):
                     deliver.flush(aid)
                 self.assertEqual((self.states(aid), len(self.typed())), (["dropped"], before))
+                self.assertEqual([q["seq"] for q in store.open_questions(aid)], [seq])
                 # what is sent after the withdrawal still goes out
                 store.add_message(aid, "message", "stop")
                 self.assertEqual(deliver.flush(aid), "sent")

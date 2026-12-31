@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -338,6 +339,71 @@ class EventTest(StoreTest):
             log.write_bytes(b"")
         self.assertEqual(4, store.add_event("A1", "done", "b"))
         self.assertEqual([4], self.seqs())
+
+    def logged(self, name="events.jsonl") -> list:
+        path = self.home / name
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return [json.loads(line)["seq"] for line in lines]
+
+    def test_every_write_can_be_told_from_the_one_before_within_one_instant(self):
+        times = []
+        with mock.patch.object(time, "time_ns", lambda: 5):
+            for _ in range(3):
+                store.update(lambda reg: None)
+                times.append((self.home / "register.json").stat().st_mtime_ns)
+        self.assertEqual(sorted(set(times)), times)
+
+    def test_events_handled_a_week_ago_move_to_the_archive(self):
+        for kind, key in (("done", None), ("done", "still holds"), ("done", None),
+                          ("failed", None)):
+            store.add_event("A1", kind, "stare", key=key)
+        store.mark_woken([1, 2, 3], 50.0)
+        store.ack(3)
+        self.clock += 7 * 86400
+        store.add_event("A1", "progress", "nowe")
+        store.ack(5)
+        store.archive({"still holds"})
+        self.assertEqual([1, 2, 3, 4, 5], self.logged())
+        self.assertEqual(self.logged("events-archive.jsonl"), [])  # seven days, not over
+        self.clock += 1
+        store.archive({"still holds"})
+        # 4 was never acknowledged, 5 is too young, 2 names a condition that still holds
+        self.assertEqual(([2, 4, 5], [1, 3]),
+                         (self.logged(), self.logged("events-archive.jsonl")))
+        reg = store.load()
+        self.assertEqual(([2, 5], ["2"]), (reg["acked"], list(reg["woken"])))
+        self.assertEqual([4], self.seqs())
+        self.assertEqual(6, store.add_event("A1", "progress", "dalej"))
+
+    def test_no_number_is_used_again_once_the_log_is_empty(self):
+        store.add_event("A1", "progress", "x")
+        store.ack(1)
+        self.clock += 8 * 86400
+        store.archive(set())
+        self.assertEqual(([], [1]), (self.logged(), self.logged("events-archive.jsonl")))
+        self.assertEqual(2, store.add_event("A1", "progress", "y"))
+
+    def test_the_last_events_are_found_past_older_ones_kept_in_the_log(self):
+        for text, key in (("a", "holds"), ("b", None), ("c", None)):
+            store.add_event("A1", "progress", text, key=key)
+        store.ack(2)
+        self.clock += 8 * 86400
+        store.archive({"holds"})
+        self.assertEqual([(2, False), (3, True)],
+                         [(e["seq"], e["unacked"]) for e in store.events_of("A1", 2)])
+        self.assertEqual([1, 2, 3], [e["seq"] for e in store.events_of("A1", 3)])
+
+    def test_nothing_another_process_appends_is_lost_to_the_archiving(self):
+        self.clock = time.time() + 8 * 86400  # everything the writers append is a week old
+        procs = [subprocess.Popen([sys.executable, "-c", ADD_25, SCRIPTS, str(p)])
+                 for p in range(4)]
+        while any(p.poll() is None for p in procs):
+            store.ack(10 ** 6)
+            store.archive(set())
+        self.assertEqual([0] * 4, [p.returncode for p in procs])
+        self.assertEqual(sorted(self.logged("events-archive.jsonl") + self.logged()),
+                         list(range(1, 101)))
+        self.assertTrue(self.logged("events-archive.jsonl"))
 
     def test_truncated_last_line_is_skipped(self):
         store.add_event("A1", "progress", "a")

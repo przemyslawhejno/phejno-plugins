@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import helpers
@@ -44,6 +45,12 @@ def found(reg, agents, now=T0):
     return [(c["kind"], c["aid"], c["key"]) for c in waiter.conditions(reg, agents, now)]
 
 
+def asked(*places, since=T0 - 15, seq=1):
+    """`sessions` of a register that has seen these at a dialog since then."""
+    return {place: {"seq": seq, "epoch": 0, "stopped": None, "blocked": since}
+            for place in places}
+
+
 def missing(session="s1", since=T0 - 10, episode=50):
     return {"A1": {"session": session, "server": None, "since": since, "episode": episode}}
 
@@ -62,12 +69,25 @@ class ConditionsTest(unittest.TestCase):
             agent("w1:p0", "me", "blocked"),
             agent("w1:p4", "s4", "blocked", agent="codex"),
         ]
+        for found_ in blocked:
+            reg.setdefault("sessions", {}).update(asked(
+                waiter._place(found_), seq=found_["state_change_seq"]))
         conditions = waiter.conditions(reg, blocked, T0)
         self.assertEqual(
             [(c["kind"], c["aid"], c["pane"], c["key"]) for c in conditions],
             [("pane_blocked", "A1", "w1:p1", "blocked:s1@w1:p1:0:7"),
              ("pane_blocked", None, "w1:p2", "blocked:stranger@w1:p2:0:2"),
              ("pane_blocked", None, "w1:p3", "blocked:@w1:p3:0:3")])
+
+    def test_a_dialog_is_reported_once_it_has_stood_longer_where_the_owner_is(self):
+        for focused, stands in ((False, 15), (True, 120)):
+            with self.subTest(focused=focused):
+                reg = register(assignment(), sessions=asked("s1@w1:p1", since=T0, seq=7))
+                shown = [agent(status="blocked", seq=7, focused=focused)]
+                self.assertEqual(kinds(reg, shown, T0 + stands - 1), [])
+                self.assertEqual(kinds(reg, shown, T0 + stands), ["pane_blocked"])
+                # another dialog than the one seen: its own time has not begun
+                self.assertEqual(kinds(reg, [{**shown[0], "state_change_seq": 9}], T0 + 999), [])
 
     def test_a_session_that_left_its_open_assignment(self):
         reg = register(assignment(), missing=missing())
@@ -148,7 +168,7 @@ class ConditionsTest(unittest.TestCase):
         queued = {"n": 2, "kind": "message", "state": "queued", "queued_at": T0 - 901}
         reg = register(assignment(messages=[queued]),
                        assignment(state="closed", messages=[queued]))
-        self.assertEqual(found(reg, [agent()]), [("undelivered", "A1", "undelivered:A1:2")])
+        self.assertEqual(found(reg, [agent()]), [("undelivered", "A1", "undelivered:A1:2:queued")])
 
     def test_without_an_answer_from_herdr_only_the_register_is_judged(self):
         queued = {"n": 1, "kind": "message", "state": "queued", "queued_at": T0 - 901}
@@ -314,7 +334,7 @@ class WakeTest(WaitCase):
         self.at(3, block)
         code, text = self.wait()
         self.assertEqual(code, 2)
-        self.assertLessEqual(self.clock - T0, 5)
+        self.assertTrue(18 <= self.clock - T0 <= 20, self.clock - T0)
         self.assertIn("#1 pane w1:p1 pane_blocked: stranger", text)
 
     def test_events_left_behind_are_reported_in_order_and_not_in_a_loop(self):
@@ -324,8 +344,10 @@ class WakeTest(WaitCase):
         store.add_event(aid, "done", "drugie")
         store.update(lambda reg: reg.update(
             watcher={"pid": DEAD, "session_id": "me", "beat": self.clock, "token": "old"}))
+        # a worker's own report does not wait for the dialog to stand
         lines = self.wait()[1].splitlines()[1:]
-        self.assertEqual([line.split()[0] for line in lines], ["#1", "#2", "#3"])
+        self.assertEqual(([line.split()[0] for line in lines], self.clock - T0), (["#1", "#2"], 0))
+        self.assertIn("#3 A1 session docs pane_blocked", self.wait()[1])
         # the wake was interrupted: the next waiter keeps quiet for five minutes
         code, text = self.wait(max_s=60)
         self.assertEqual((code, len(text.splitlines())), (2, 1))
@@ -362,6 +384,95 @@ class WakeTest(WaitCase):
         self.assertAlmostEqual(self.clock - T0 - 3600, 605, delta=3)
 
 
+class DialogTimeTest(WaitCase):
+    def show(self, seq=2, status="blocked", focused=False):
+        self.agents = [agent(status=status, seq=seq, focused=focused)]
+        self.push()
+
+    def test_a_dialog_answered_before_it_has_stood_wakes_nobody(self):
+        self.agents = [agent()]
+        self.new()
+        self.at(3, self.show)
+        self.at(12, lambda: self.show(3, "working"))
+        self.assertIn("renew", self.wait(max_s=200)[1])
+        self.assertEqual(store.unacked(), [])
+
+    def test_a_dialog_replaced_by_another_starts_its_own_time(self):
+        self.agents = [agent()]
+        self.new()
+        self.at(3, self.show)
+        self.at(13, lambda: self.show(4))
+        self.assertIn(" pane_blocked: ", self.wait()[1])
+        self.assertTrue(28 <= self.clock - T0 <= 30, self.clock - T0)
+
+    def test_the_dialog_the_owner_is_at_waits_two_minutes_or_until_they_leave_it(self):
+        for left, expected in ((None, 123), (40, 40)):
+            with self.subTest(left=left):
+                self.clock = T0
+                store.update(lambda reg: reg.update(sessions={}, assignments={}))
+                (store.state_dir() / "events.jsonl").unlink(missing_ok=True)
+                store.update(lambda reg: reg.update(applied=0, acked=[], woken={}))
+                self.agents = [agent()]
+                self.new()
+                self.at(3, lambda: self.show(focused=True))
+                if left:
+                    self.at(left, lambda: self.show(focused=False))
+                self.assertIn(" pane_blocked: ", self.wait(max_s=500)[1])
+                self.assertTrue(expected <= self.clock - T0 <= expected + 2, self.clock - T0)
+
+
+class GrowthTest(WaitCase):
+    def test_an_idle_tick_reads_neither_the_register_nor_the_log(self):
+        self.agents = [agent()]
+        store.add_event(self.new(), "progress", "testy")
+        read = []
+
+        def counted(real):
+            def call(path, *args, **kwargs):
+                read.append(path.name)
+                return real(path, *args, **kwargs)
+            return call
+
+        with mock.patch.object(Path, "read_text", counted(Path.read_text)), \
+                mock.patch.object(Path, "read_bytes", counted(Path.read_bytes)):
+            self.wait(max_s=100)
+        # one tick a second: the register is read only for what is due, the log not at all
+        self.assertLess(read.count("register.json"), 40)
+        self.assertLess(read.count("events.jsonl"), 3)
+
+    def logged(self):
+        return [line.split()[1].rstrip(",") for line in
+                (store.state_dir() / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_old_handled_events_leave_the_log_and_a_standing_dialog_is_not_told_again(self):
+        self.agents = [agent(status="blocked")]
+        aid = self.new()
+        self.assertIn("pane_blocked", self.wait()[1])
+        store.add_event(aid, "progress", "stare")
+        store.ack(2)
+        self.clock += 8 * 86400
+        self.assertIn("renew", self.wait(max_s=30)[1])
+        self.assertEqual(self.logged(), ["1"])  # its condition still holds
+        self.agents = [agent(seq=3)]
+        self.clock += 3600
+        self.assertIn("renew", self.wait(max_s=30)[1])
+        self.assertEqual(self.logged(), [])
+
+    def test_what_is_known_of_a_pane_long_gone_is_forgotten(self):
+        def known():
+            self.wait(max_s=1)
+            return sorted(store.load()["sessions"])
+
+        self.agents = [agent(), agent("w1:p2", "s2")]
+        both = known()
+        self.agents = [agent()]
+        self.assertEqual(known(), both)
+        self.clock += 6 * 86400
+        self.assertEqual(known(), both)
+        self.clock += 2 * 86400
+        self.assertEqual(known(), ["s1@w1:p1"])
+
+
 class OccurrenceTest(WaitCase):
     def handled(self, **wait):
         """Wakes, acknowledges, and returns the lines of the wake."""
@@ -381,7 +492,7 @@ class OccurrenceTest(WaitCase):
         self.blocked()
         self.assertEqual(len(self.handled()), 1)
         self.agents = [agent(seq=1)]
-        self.assertEqual(self.handled(max_s=1), [])
+        self.assertEqual(self.handled(max_s=30), [])
         self.blocked()
         self.assertEqual(len(self.handled()), 1)
 
@@ -390,7 +501,7 @@ class OccurrenceTest(WaitCase):
         self.handled()
         self.restart()
         self.assertEqual(len(self.handled()), 1)
-        self.assertEqual(self.handled(max_s=1), [])
+        self.assertEqual(self.handled(max_s=30), [])
 
     def test_one_session_in_two_panes_is_reported_once_per_real_occurrence(self):
         first = agent("w1:p1", status="blocked", seq=10)
@@ -479,6 +590,19 @@ class HerdrDownTest(WaitCase):
         self.assertNotIn("herdr", self.wait(max_s=200)[1])
         self.assertEqual(self.notified, [])
         self.assertIsNone(store.load()["herdr_down"])
+
+    def test_a_message_overdue_for_a_second_reason_is_reported_again(self):
+        self.down = False
+        self.agents = [agent()]
+        aid = self.new()
+        store.add_message(aid, "message", "x")
+        with mock.patch.object(deliver, "flush", lambda aid: "held:draft"):
+            self.clock += 901
+            self.assertIn("is not typed yet", self.wait(max_s=30)[1])
+            store.ack(1)
+            store.set_message(aid, 1, state="sending", typed_at=self.clock)
+            self.clock += 901
+            self.assertIn("may not have been submitted", self.wait(max_s=30)[1])
 
     def test_messages_still_fall_overdue(self):
         store.add_message(self.new(), "message", "x")
@@ -593,6 +717,8 @@ class DeliveryAndSocketTest(WaitCase):
             text = self.wait()[1]
         self.assertIn("A1 session docs undelivered: message 1 (message) could not be "
                       "delivered: OSError: no lock", text)
+        # one event for one reason: the overdue message's key is the same
+        self.assertEqual(store.unacked()[0]["key"], "undelivered:A1:1:queued")
         self.assertEqual(self.typed, [(0, "A2")])
 
     def test_reports_wake_before_any_delivery_is_tried(self):
@@ -636,14 +762,14 @@ class DeliveryAndSocketTest(WaitCase):
         self.assertGreaterEqual(connected[0], 3)
         # reconnected: one more subscription and no further attempts
         self.assertEqual(len(self.herdr.subscriptions), connected[0] + 1)
-        self.assertLessEqual(self.clock - T0, 62 + 60)
+        self.assertLessEqual(self.clock - T0, 62 + 60 + waiter.DIALOG_S)
 
     def test_state_is_read_every_fifteen_seconds_while_herdr_refuses_the_socket(self):
         self.agents = [agent()]
         self.herdr.subscribe_error = "unavailable"
         self.at(20, lambda: setattr(self, "agents", [agent(status="blocked", seq=2)]))
         self.assertIn("pane_blocked", self.wait()[1])
-        self.assertLessEqual(self.clock - T0, 36)
+        self.assertLessEqual(self.clock - T0, 20 + waiter.POLL_S + waiter.DIALOG_S + 1)
 
 
 class FailureTest(WaitCase):
