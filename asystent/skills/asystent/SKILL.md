@@ -18,7 +18,7 @@ In commands below `asystent` means the launcher `<state directory>/bin/asystent`
 - The digest comes back after a restart, `/clear` or compaction. It is your memory: read `asystent show <aid>` before acting on an assignment you do not remember.
 - Refused as "another session is the assistant": you are read-only. Use only `table`, `show` and `machine`, and tell the owner.
 - Offer to adopt the sessions not adopted; adopt only those the owner names (`asystent adopt <pane or name> --title '<work>'`). This queues the reporting rules and restarts nothing. The others are watched by status only, shown as "nieprzejęta", count toward the limit of working sessions, and nothing is typed into them.
-- An adopted session keeps the permissions the owner gave it. Approved requirements cover it only after you have confirmed them with the owner: then `approve`, then `brief`, in that order: until a brief has been typed `approve` only records, and the brief carries the approval.
+- An adopted session keeps the permissions the owner gave it. Approved requirements cover it only after you have confirmed them with the owner: then `approve`, then `brief`, in that order: while there is no brief `approve` only records, and the brief written next carries the approval. Once a brief exists, even one still queued, `approve` also sends the new approval after it.
 
 ### The usual flow
 
@@ -77,7 +77,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 - Record it with `asystent approve <aid> --words '<the owner's exact words>' --covers '<what was agreed>'`. The request itself, silence or an older yes is not an approval.
 - In `--covers` put exclusions and conditions first: a long one is cut at its end in the line typed to the session.
 - An approval covers only what it was given for. Never infer it, widen it or carry it to another assignment.
-- New or changed requirements need a new yes; `--covers` then states all the requirements as now agreed, not only the change. While `show` says the brief is `queued`: `asystent drop <aid> <n>` (the brief's number), `approve`, write the brief again, `brief`. Once it has been typed: `approve`, then `send` the changes.
+- New or changed requirements need a new yes; `--covers` then states all the requirements as now agreed, not only the change. While `show` says the brief is `queued`: `asystent drop <aid> <n>` (the brief's number), `approve`, write the brief again, `brief`. Once it has been typed: `approve`, then `send` the changes. A dropped brief does not count as one.
 - The program types the approval into the session, quoted and marked as relayed by you. Never present yourself as the owner. When a session or permission check does not accept it, `approve` nothing again, send nothing again and never work around it: tell the owner which step of which session needs them and, once they are ready, `asystent focus <session>`; they give the approval there, the session reports it and the work goes on.
 - From the approval on, run the assignment to release without further gates: plan approval, technical questions, order of tests, merge, release.
 - The owner withdraws an approval: `asystent withdraw <aid>`. When it says something was typed, `send` the session "stop, change nothing more, then report `failed` with what is left behind" and `close` on that report; otherwise `close`. Work on it goes on only after a new `approve`.
@@ -88,7 +88,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 - These go back to the owner before release, and only these: a requirement has to change or cannot be met; it would spend money, delete data that cannot be restored, or touch security or access rights; two assignments contradict each other. Never answer them for the owner. Relay the owner's answer as theirs, in their words, marked as relayed by you. An answer that adds to the requirements is a changed requirement.
 - A release happens only with the project's own release gate and tests green. A red result is fixed and rerun by the session, never waived.
 - After each release send the owner a short note: what changed against the approved requirements, decisions taken on the way, evidence, how to undo it.
-- The owner's answer to a question goes with `send <aid> --answers <seq>` too, or the question stays open. Sent without it: `send <aid> --answers <seq>` alone closes it and types nothing.
+- The owner's answer to a question goes with `send <aid> --answers <seq>` too, or the question stays open. Sent without it: `send <aid> --answers <seq>` alone closes it, types nothing and leaves a note; use it only for a question your text has just answered. A question kept for the owner is closed only with the owner's answer.
 - What the owner types in a worker's session is valid and wins. Note what the session reports about it; if it changes the requirements, confirm with the owner here before `approve`.
 
 ## Dialogs

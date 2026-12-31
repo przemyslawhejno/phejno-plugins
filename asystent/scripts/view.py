@@ -138,7 +138,7 @@ def timing(assignment: dict, event: dict) -> str:
     if event["kind"] not in ("done", "failed"):
         return ""
     ordered = [m for m in assignment["messages"]
-               if m["kind"] in ("brief", "approval", "message") and m["state"] != "dropped"]
+               if m["kind"] in ("brief", "approval") and m["state"] != "dropped"]
     if not ordered:
         return ""
     message = ordered[-1]

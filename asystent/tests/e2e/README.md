@@ -46,6 +46,6 @@ A wrapper named `claude` comes first in `PATH` of the test server, so both the s
 
 ## Last result
 
-2026-12-31, herdr 0.9.5, Claude Code 2.1.358, after the third fix round: `adopt` 2 of 3 (the third: auto mode paused the adopted session's `report received` twice and the session gave up), `compact`, `resume` and `report` 1 of 1. After the second fix round: `esc`, `question` and `midturn` 3 of 3, `withdraw` 1 of 1. The other scenarios were not run on this code.
+2026-12-31, herdr 0.9.5, Claude Code 2.1.358, after the fourth fix round: `adopt` and `withdraw` 0 of 1, both ended because auto mode paused a plugin command again and again and the session gave up (`report` in the adopted session, `open` in the assistant). After the third fix round: `adopt` 2 of 3 (the third: auto mode paused the adopted session's `report received` twice and the session gave up), `compact`, `resume` and `report` 1 of 1. After the second fix round: `esc`, `question` and `midturn` 3 of 3, `withdraw` 1 of 1. The other scenarios were not run on this code.
 
 The auto-mode classifier now and then stops a command, also the first one after Esc; a scenario can fail for that alone.

@@ -462,12 +462,78 @@ class CommandTest(Case):
         self.assertIn("message A1/1: typing began and is not confirmed; it will not be "
                       "retried; if it stays so, look at the tab", out)
 
-    def test_an_approval_that_the_queued_brief_does_not_carry_is_said_so(self):
+    def states(self, aid="A1"):
+        return [(m["kind"], m["state"]) for m in store.messages(aid)]
+
+    def approve(self, words, aid="A1"):
+        return self.ok("approve", aid, "--words", words, "--covers", f"co {words}")
+
+    def test_with_a_brief_queued_the_approval_is_queued_behind_it_and_typed_after(self):
+        for adopted in (False, True):
+            with self.subTest(adopted=adopted):
+                aid = store.new_assignment("eksport", self.project, "zrób")
+                self.worker(aid, pane=f"w1:p{aid}", session=f"s{aid}", adopted=adopted)
+                store.approve(aid, "tak", "to")
+                self.herdr.set_screen(f"w1:p{aid}", DRAFT)
+                self.ok("brief", aid, "--file", self.file("b.md"))
+                out = self.approve("wydawaj", aid)
+                self.assertIn(f"message {aid}/2 is queued behind it", out)
+                self.assertEqual(self.states(aid), [("brief", "queued"), ("approval", "queued")])
+                self.herdr.set_screen(f"w1:p{aid}", EMPTY)
+                before = len(self.calls("agent", "prompt"))
+                deliver.flush(aid)
+                deliver.flush(aid)
+                first, second = [c[3] for c in self.calls("agent", "prompt")[before:]]
+                self.assertIn("1-brief.md", first)
+                self.assertIn('"wydawaj"', second)
+
+    def test_an_approval_of_a_session_not_opened_yet_waits_behind_its_brief(self):
         aid = self.approved()
         store.add_message(aid, "brief", "treść")
-        out = self.ok("approve", aid, "--words", "i wydaj", "--covers", "wydanie")
-        self.assertIn("run `approve` again once it is typed", out)
-        self.assertEqual(len(store.messages(aid)), 1)
+        out = self.approve("i wydaj")
+        self.assertIn("message A1/2 queued behind the brief", out)
+        self.assertEqual(self.states(), [("brief", "queued"), ("approval", "queued")])
+
+    def test_a_brief_written_after_a_queued_approval_carries_it_alone(self):
+        self.worker(adopted=True)
+        self.herdr.set_screen("w1:p1", DRAFT)
+        store.approve("A1", "tak", "to")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.approve("wydawaj")
+        out = self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.assertIn("message A1/2 (approval) dropped: this brief carries the approval", out)
+        self.assertEqual(self.states(), [("brief", "queued"), ("approval", "dropped"),
+                                         ("brief", "queued")])
+        self.assertEqual(store.messages("A1")[2]["approval"]["words"], "wydawaj")
+        # the new brief taken back, what it had overtaken waits again behind the first
+        self.ok("drop", "A1", "3")
+        self.assertEqual(self.states()[1], ("approval", "queued"))
+
+    def test_a_brief_dropped_and_written_again_is_the_only_carrier(self):
+        self.worker(adopted=True)
+        self.herdr.set_screen("w1:p1", DRAFT)
+        store.approve("A1", "tak", "to")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.ok("drop", "A1", "1")
+        out = self.approve("wydawaj")
+        self.assertIn("`brief A1` carries it", out)
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.assertEqual(self.states(), [("brief", "dropped"), ("brief", "queued")])
+        # and with the approval queued before the brief was taken back
+        self.approve("i scal")
+        self.ok("drop", "A1", "2")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.assertEqual(self.states()[2:], [("approval", "dropped"), ("brief", "queued")])
+
+    def test_withdrawing_while_both_are_queued_drops_both(self):
+        self.worker(adopted=True)
+        self.herdr.set_screen("w1:p1", DRAFT)
+        store.approve("A1", "tak", "to")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.approve("wydawaj")
+        self.ok("withdraw", "A1")
+        self.assertEqual(self.states(), [("brief", "dropped"), ("approval", "dropped")])
+        self.assertEqual(self.calls("agent", "prompt"), [])
 
     def test_close_names_the_messages_it_drops(self):
         self.worker()
@@ -513,10 +579,12 @@ class CommandTest(Case):
         self.worker()
         store.add_event("A1", "question", "który?")
         closing = f"{role.launcher()} send A1 --answers 1"
-        self.assertIn(f"A1 still has open question #1. If this answered it, close it, typing "
-                      f"nothing: `{closing}`.", self.ok("send", "A1", "--text", "ciao"))
+        self.assertIn(f"A1 still has open question #1. If your text has just answered it, close "
+                      f"it, typing nothing: `{closing}`. A question kept for the owner is closed "
+                      "only with the owner's answer.", self.ok("send", "A1", "--text", "ciao"))
         self.assertEqual(self.ok("send", "A1", "--answers", "1"),
                          "Question #1 of A1 closed; nothing was typed.\n")
+        self.assertIn("A1 decision: question #1 closed without a message", self.ok("start"))
         self.assertEqual((store.open_questions("A1"), len(store.messages("A1"))), ([], 1))
         self.assertNotIn("open question", self.ok("send", "A1", "--text", "dalej"))
         self.fails("send", "A1", "--answers", "1", says="question")
@@ -579,12 +647,15 @@ class CommandTest(Case):
         self.assertEqual(store.messages("A1")[3]["approval"]["words"], "rób")
         self.ok("brief", "A1", "--file", self.file("b.md"))
         store.set_message("A1", 4, state="sent")
-        out = self.ok("drop", "A1", "2")
+        # the briefs written since carry "rób", so its own message is not typed beside them
+        self.assertEqual(store.messages("A1")[1]["state"], "dropped")
+        store.add_message("A1", "approval", "x")
+        out = self.ok("drop", "A1", "6")
         self.assertIn("Dropped with it, carrying the same approval: message A1/5 (brief).", out)
         self.assertIn("It is typed or being typed in message A1/4 (brief): tell the session", out)
         self.assertIn("A1 has no approval in force now.", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
-                         ["sent", "dropped", "dropped", "sent", "dropped"])
+                         ["sent", "dropped", "dropped", "sent", "dropped", "dropped"])
         self.assertEqual(self.assignment()["state"], "draft")
         self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")
         self.fails("open", "A1", "--name", "n", "--workspace", "w", says="no approval")
@@ -867,7 +938,8 @@ class ReportTest(Case):
         self.assertNotIn("unexpected", self.report("progress", "fala 4", session="x"))
 
     def test_a_done_from_before_the_latest_message_was_acknowledged_says_so(self):
-        store.add_message("A1", "message", "x")
+        store.approve("A1", "tak", "to")
+        store.add_message("A1", "approval", "x")
         earlier = "(reported before message 1 was acknowledged: about earlier work)"
         unclear = "(message 1 not acknowledged; check which work this is about)"
 
@@ -889,12 +961,13 @@ class ReportTest(Case):
         self.assertIn("#3 A1 done: w 2b3c4d5", digest)
 
     def test_only_done_and_failed_are_marked_and_only_against_work_that_was_ordered(self):
-        for n, kind in enumerate(("adoption", "message"), 1):
+        store.approve("A1", "tak", "to")
+        for kind in ("adoption", "approval", "message"):
             store.add_message("A1", kind, "x")
         store.set_message("A1", 2, state="dropped")
         self.report("done", "w 1a2b3c4")
         self.assertNotIn("(re", self.ok("show", "A1"))
-        store.add_message("A1", "message", "x")
+        store.add_message("A1", "brief", "x")
         for kind, marked in (("progress", False), ("question", False), ("failed", True)):
             self.report(kind, "x")
             with self.subTest(kind):

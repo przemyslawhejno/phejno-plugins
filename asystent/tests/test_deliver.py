@@ -387,6 +387,32 @@ class FlushTest(DeliverCase):
         self.assertEqual(deliver.overdue(self.clock + 3600), [])
         self.assertEqual(self.typed(), [])
 
+    def test_an_approval_overtaken_by_a_brief_after_the_claim_is_never_typed(self):
+        read = herdr_api.screen
+        for case, frame in {"the recheck holds it": DRAFT, "it lets it pass": EMPTY}.items():
+            with self.subTest(case):
+                aid = store.new_assignment("eksport", "/repo", "zrób")
+                store.update(lambda reg: reg["assignments"][aid].update(
+                    session_id=f"s-{aid}", pane_id="w1:p1"))
+                store.approve(aid, "tak", "to")
+                store.add_message(aid, "approval", "x")
+                self.herdr.set_agents([agent("w1:p1", f"s-{aid}")])
+                self.herdr.set_screen("w1:p1", EMPTY)
+                reads = []
+
+                def overtake(*args, **kwargs):
+                    reads.append(1)
+                    if len(reads) == 3:  # after the claim
+                        store.add_message(aid, "brief", "y")
+                        self.herdr.set_screen("w1:p1", frame)
+                    return read(*args, **kwargs)
+
+                before = len(self.typed())
+                with mock.patch.object(herdr_api, "screen", overtake):
+                    self.assertEqual(deliver.flush(aid), "nothing")
+                self.assertEqual([m["state"] for m in store.messages(aid)], ["dropped", "queued"])
+                self.assertEqual(len(self.typed()), before)
+
     def test_an_approval_withdrawn_after_the_claim_is_never_typed(self):
         read = herdr_api.screen
 

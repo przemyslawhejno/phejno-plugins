@@ -145,24 +145,30 @@ def approve(args) -> None:
     assignment = _assignment(args.aid)
     store.approve(args.aid, args.words, args.covers)
     print(f"Approval recorded for {args.aid}.")
-    briefs = [m["state"] for m in assignment["messages"] if m["kind"] == "brief"]
-    # until a brief has been typed, the brief is what carries it: two would order the work twice
-    if any(state in ("sending", "sent", "received") for state in briefs):
-        title = view.one_line(assignment["title"], view.EVENT_WIDTH)
-        message = store.add_message(args.aid, "approval",
-                                    APPROVAL.format(aid=args.aid, title=title))
+    briefs = [m["state"] for m in assignment["messages"]
+              if m["kind"] == "brief" and m["state"] != "dropped"]
+    # with no brief yet, the one written next carries it: a message too would order it twice
+    if not briefs:
+        if assignment["adopted"] or assignment["pane_id"] and not assignment.get("left_tab"):
+            print(f"Nothing was typed: `brief {args.aid}` carries it to the session.")
+        return
+    title = view.one_line(assignment["title"], view.EVENT_WIDTH)
+    message = store.add_message(args.aid, "approval", APPROVAL.format(aid=args.aid, title=title))
+    if assignment["pane_id"] or briefs != ["queued"]:
         _deliver(args.aid, message["n"])
-    elif "queued" in briefs:
-        print("The queued brief carries the earlier approval only; for this one to be typed, "
-              "run `approve` again once it is typed.")
-    elif assignment["adopted"] or assignment["pane_id"] and not assignment.get("left_tab"):
-        print(f"Nothing was typed: `brief {args.aid}` carries it to the session.")
+    else:
+        print(f"message {args.aid}/{message['n']} queued behind the brief; it is typed after it, "
+              "once the session is open.")
 
 
 def brief(args) -> None:
     _assignment(args.aid)
     message = store.add_message(args.aid, "brief", _text(args))
     print(f"Wrote {message['path']}")
+    for found in store.messages(args.aid):
+        if found.get("overtaken") == message["n"]:
+            print(f"message {args.aid}/{found['n']} (approval) dropped: this brief carries "
+                  "the approval.")
     print(f"message {args.aid}/{message['n']} queued; `open` types it, "
           "or the waiter does when the session is already there.")
 
@@ -203,6 +209,7 @@ def send(args) -> None:
         raise role.Refused(f"{args.aid} has no open question {args.answers}")
     if closing_only:
         store.answer_question(args.aid, args.answers)
+        store.note(args.aid, "decision", f"question #{args.answers} closed without a message")
         print(f"Question #{args.answers} of {args.aid} closed; nothing was typed.")
         return
     message = store.add_message(args.aid, "message", text)
@@ -212,8 +219,9 @@ def send(args) -> None:
     if args.answers is None:
         for question in store.open_questions(args.aid):
             closing = f"{shlex.quote(str(role.launcher()))} send {args.aid} --answers {question['seq']}"
-            print(f"{args.aid} still has open question #{question['seq']}. If this answered it, "
-                  f"close it, typing nothing: `{closing}`.")
+            print(f"{args.aid} still has open question #{question['seq']}. If your text has just "
+                  f"answered it, close it, typing nothing: `{closing}`. A question kept for the "
+                  "owner is closed only with the owner's answer.")
 
 
 def note(args) -> None:
@@ -262,6 +270,9 @@ def drop(args) -> None:
     if message["kind"] == "brief":
         print("The approval it carried stays recorded and in force; "
               f"`withdraw {args.aid}` withdraws it.")
+        if dropped:
+            print(f"Dropped with it, with no brief left to follow: {_named(args.aid, dropped)}; "
+                  "the next brief carries the approval.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")
