@@ -175,6 +175,7 @@ Every cause of a wake is an event in the log. `wait` turns `conditions` into eve
 | `note <aid> decision or order <text>` | A | stored, shown in the digest |
 | `ack <seq>`, `close <aid>` | A | `close` clears the pane's label |
 | `dialog <target>`, `answer <target> --fingerprint --key --owner-words` | A | the owner's words are stored in the event log |
+| `withdraw <aid>` | A | withdraws every approval, drops queued briefs and approvals, says whether one was already typed |
 | `drop <aid> <n>` | A | takes back a queued message; for an `approval` it withdraws the approval |
 | `notify <aid> <text>` | A | clickable notification |
 | `report <aid> <kind> <text> [--message N] [--file PATH] [--tag TAG]` | worker | updates the pane's label |
