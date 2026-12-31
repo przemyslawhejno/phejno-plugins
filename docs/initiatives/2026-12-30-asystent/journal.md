@@ -77,3 +77,16 @@ Task 6: Ruling: keys of closed and changed sessions get an occurrence counter, d
 Task 6: Ruling: a delivery typed after a `done` or `failed` report also restarts `quiet` — new work was handed over — cost: one possible extra wake after ten quiet minutes.
 
 Lens yield: errors 6 Critical/Important, 3 Minor; security 3 Critical/Important, 8 Minor
+
+## 2026-12-31 wave 4
+Tasks done: 8
+Timing: Task 8 46.5s, checks 51.8s
+Task 8: Ruling: only a SessionStart with source `clear` moves the role to a new session id; `/resume` of another conversation does not — it is another conversation with other approvals — cost: after such a resume the owner runs `/asystent:start`.
+Task 8: Ruling: new command `drop <aid> <n>` takes back a queued message (`store.drop_message`) — a withdrawn approval must be stoppable — small addition.
+Task 8: Ruling: hook-arm stays silent in the assistant's pane for another session; the offer comes from session-start only.
+Task 8: Ruling: `start` is refused while the registered process still runs, stricter than the brief's "when it is gone" — a worker must not become the assistant because herdr lost sight of it — cost: a hung assistant must be closed before another tab can take over.
+Task 8: Ruling: an unexpected report is recorded and wakes, but changes no stage, state, question or message — it may come from another session — cost: the assistant sorts it out by hand.
+Task 8: Ruling: when the assistant's pane shows another session of the same process, the waiter ends with 0 and one desktop notification that nobody watches until `/asystent:start` — waking the other conversation would give it the assistant's events.
+Task 8: Ruling: dropping an approval message withdraws the approval itself — otherwise a later brief would relay it — cost: the owner gives it again if that was a mistake.
+
+Lens yield: security 4 Critical/Important, 13 Minor
