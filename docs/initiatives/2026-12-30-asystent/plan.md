@@ -113,9 +113,9 @@ Doorbell, one line, exact forms by message kind (`<n>` is the message number):
 - `approval`: `[asystent A7/<n>] Read <path>. Owner's approval, relayed by the assistant: "<words>" (<YYYY-MM-DD>, covers: <covers>).`
 - `adoption`: `[asystent A7/<n>] Read <path>. It only asks how you report; your current work and permissions stay as they are.`
 
-In quotes, line breaks become spaces; above 300 characters the quote is cut with `…` and the full words stand in the file.
+In quotes, line breaks become spaces; when the line would pass 700 characters the quotes are cut with `…` to the room left, and the line says that the missing part may limit the approval and that the whole file must be read first (ruling of wave 7; it was 300 characters per quote).
 
-Order inside `flush`, under a per-assignment lock: `resolve` (another session in the pane → `changed`, pane gone → `gone`; a new pane id is saved, and a missing session id is saved before typing; no session id yet → `gone`) → status → pane not the focused one → two reads 300 ms apart, both `empty` → state `sending` → type → `sent`.
+Order inside `flush`, under a lock per target session: `resolve` (another session in the pane → `changed`, pane gone → `gone`; a new pane id is saved, and a missing session id is saved before typing; no session id yet → `gone`) → status → pane not the focused one → two reads 300 ms apart, both `empty` → state `sending` → type → `sent`.
 
 - [ ] **Step 1: Failing tests:** each form, with newlines and a 1000-character quote; `brief` or `approval` without an approval raises `StoreError` and types nothing; every `held` reason types nothing and keeps the message queued; empty then draft on the second read types nothing (Review Focus 1); a replaced occupant gets nothing, a moved pane gets the message (Review Focus 3); after `stalled` with our own doorbell in the composer, compared without whitespace, only `enter` is sent, at most twice, never the text again; different text there → `held:draft`; a message found in `sending` is never typed again, but reported by `overdue`; two processes flushing at once type once; messages go in order, one per flush; `overdue` lists messages queued, or sent without `received`, for over 15 minutes.
 - [ ] **Step 2:** Fail. **Step 3:** Implement. **Step 4:** Pass. **Step 5:** Commit.
