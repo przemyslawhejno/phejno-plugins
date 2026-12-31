@@ -202,3 +202,47 @@ The first one is worth its own small task after release. The checks in `role.py`
 ## Assessment
 
 **Ready to merge? With fixes.** The design is sound and its authority checks hold across modules; what is missing is quieter waking, a clean start of a reopened session, a log that does not grow into a constant load, readable reports, and one full live run on the final code.
+
+# Re-review of the fix wave
+
+Range 6c54cae..03d2695 (`asystent-l1`), only this diff. `unittest discover asystent/tests` run once: OK, 32 s. Probes with the real `store` and `waiter` in the scratchpad; nothing live.
+
+**Verdict: APPROVED.** 12 of 12 addressed, 0 Critical, 0 Important, 4 Minor. The full live run (I6) is still required before merge.
+
+| Finding | Result |
+|---|---|
+| I1 dialogs wake at once | ADDRESSED: 15 s, 120 s in the focused pane; the start time is in the register |
+| I2 leftovers before the brief | ADDRESSED: dropped under the old session's typing lock and named, also when the start fails |
+| I3 log read each second, growing | ADDRESSED: read after a change only, archive after 7 days, `acked`, `woken` and `sessions` pruned |
+| I4 overtaken reports not readable | ADDRESSED: `show` prints unacknowledged events and the last ten in full |
+| I5 turn-end notifications | ADDRESSED, in line with R24 as clarified |
+| M1, M2, M3, M4, M5 | ADDRESSED |
+| M7, M10 | ADDRESSED |
+
+## The questions asked
+
+**Archive.** No event is lost, no number is used again.
+- Writers and the archive take the same lock, and the log is read inside it. Probe: three processes adding 120 questions while the parent read, acknowledged and archived: 120 handled, numbers up to 120, none shown again, none in both files.
+- Crash after the archive was written, before the log was replaced: the events are in both files, still acknowledged; the next archiving writes them to the archive a second time and `show` prints each once. Crash before the register was written: `applied` keeps the numbers; five numbers stay in `acked` for good, harmless. Both probed.
+- Told twice: only a condition that stops holding, loses its event to the archive after a week and then holds again under the same key. One extra wake, acceptable.
+- Missed change: not found. The stamp is taken before the read, a log append changes the size, and every register write gets a later time than the one before. A reader can see an old register with a new log, never the reverse, and the next tick corrects it.
+
+**Settling time.** Renewing or replacing the waiter does not restart it: a dialog first seen by one waiter was due at once for the next, 40 s later (probe). Focus changes move the due time and trigger a new look. A redraw matters only if herdr gives it a new `state_change_seq`: with a new number every 10 s the probe never reported the dialog in 110 s. herdr was seen to number changes of status, not redraws, so this is unlikely, and the desktop notification still comes after 1 s. See R1.
+
+**`open` dropping older messages.** It cannot drop an approval in force unnamed. The approval stays recorded, and the kept brief carries the newest one in force when it was written; an approval message queued after that brief is kept. An older queued brief goes too, which is right, and is named. Order between sessions or adoption rules are named, and the brief has its own reporting section.
+
+**`quiet` off after a reopened question.** Acceptable. `open` says that the question is open again, `table` and the digest show it, and a `send` without `--answers` names it with the command that closes it. Closed panes, dialogs, overdue messages and reports still wake. See R2.
+
+**Silence while the assistant is `working`.** Acceptable. A turn end is not a report: questions, blocked, done and failed are events and are kept, and dialogs notify for all. A worker that stopped without a report is found by `quiet` ten minutes after the next waiter sees it. The premise is only half right: according to `spikes.md` a wake of an idle assistant also triggers `UserPromptSubmit`, so a waiter does live during that turn; the branch matters for a wake in the middle of a turn. After Esc no waiter may be left, but the owner is then in the assistant's tab, and their next message starts one.
+
+## Minor, none blocks the merge
+
+- **R1.** `scripts/waiter.py:186-191`: a dialog that herdr renumbers more often than every 15 s (120 s focused) never wakes the assistant. Check in the live `dialog` run that a standing dialog keeps its `state_change_seq`.
+- **R2.** `scripts/waiter.py` `_quiet_for` with `scripts/notifier.py:45-63`: with a question open, a session that stops without a report now reaches nobody, as `quiet` is off and its turn end is no longer notified. The question itself stays visible as waiting. Possible later fix: let only questions asked since the last typed brief explain the silence.
+- **R3.** `scripts/sessions.py:109` with `scripts/waiter.py:86-91`: a trust prompt at `open` now gives two wakes, the `blocked` event at once and `pane_blocked` 15 s later; before, they came together. One turn too many per untrusted repository.
+- **R4.** `scripts/store.py:371-382`: `show` reads the whole archive, which is never shortened. Only on demand, so slow after years at most.
+
+## Declined to judge
+
+- Whether herdr shows the assistant as `working` during a woken turn, and `focused` as assumed: needs the live run.
+- An owner who works directly in an adopted session no longer gets its turn-end notification: that is R24 as clarified.

@@ -27,3 +27,4 @@
 - [ ] B25 asystent: a pane id used again after a herdr restart can block `start` or `adopt` until `rebind` (final review M6)
 - [ ] B26 asystent: version number in the register before the first change of its format
 - [ ] B27 asystent: composer fails safe on a label in its top rule and on a reverse-video cursor; a gone pane is recognised by herdr's message text; an accepted trust prompt stays in the table until the first report; waiters can add up with an unusable state directory
+- [ ] B28 asystent: leftovers of the last re-review: a dialog renumbered faster than its settling time wakes nobody (the desktop notification still comes); while a question is open a silent stop alerts nobody; a trust prompt at `open` wakes twice; `show` reads the whole archive, which is never shortened
