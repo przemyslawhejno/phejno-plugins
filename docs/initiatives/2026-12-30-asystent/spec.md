@@ -108,7 +108,7 @@ State lives in `~/.local/state/asystent/`, outside any project: register, events
 **Talking to the owner**
 - R22. Questions come one at a time, most blocking first, each understandable on its own, with a recommendation.
 - R23. "Jaki progress?" gives one table for all sessions: goal, stage, what it waits for, open questions. It is built from the register, reports and current herdr state; a stale report is shown as stale, with its age.
-- R24. The assistant notifies the owner only when something needs the owner.
+- R24. The assistant notifies the owner only when something needs the owner. (Clarified by the lead 2026-12-31, the owner may change it: also once when an assignment is finished or released. The end of a turn is notified for sessions without an assignment, not for the assistant's own session nor, while the assistant is being woken, for sessions with an open assignment. A waiting dialog is notified for every session.)
 - R28. Clicking a notification about a session brings the terminal forward and opens that session (owner, 2026-12-30: "gdy pojawia sie powiadomienie z herdr w gnome to klikniecie nie przekierowuje do sesji"). herdr 0.9.5 on Linux calls `notify-send` with no action and drops the target, so the plugin sends these notifications itself, for every Claude session. herdr's own system notifications are then switched off in the owner's config, on the owner's yes, to avoid doubles.
 - R25. Each pane shows its assignment and stage in herdr's sidebar.
 
