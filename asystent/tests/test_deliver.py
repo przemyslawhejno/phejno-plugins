@@ -479,6 +479,35 @@ class FlushTest(DeliverCase):
         # the brief was in `sending`, so whether it gets typed could not yet be told
         self.assertEqual(typed, [[1]] * len(cases))
 
+    def test_a_message_claimed_while_approvals_are_withdrawn_is_never_typed(self):
+        read = herdr_api.screen
+
+        def blocked(*_, **__):
+            store.withdraw(aid)
+            raise herdr_api.HerdrError("agent_blocked")
+
+        cases = {"the recheck holds it": DRAFT, "the recheck lets it pass": EMPTY,
+                 "herdr refuses it": None}
+        for case, frame in cases.items():
+            with self.subTest(case):
+                self.herdr.set_screen("w1:p1", EMPTY)
+                aid = self.queued()
+                before = len(self.typed())
+
+                def screen_read(pane_id):
+                    if frame is None or self.states(aid) != ["sending"]:
+                        return read(pane_id)
+                    store.withdraw(aid)
+                    return frame
+
+                with mock.patch.object(herdr_api, "screen", screen_read), mock.patch.object(
+                        herdr_api, "prompt", blocked if frame is None else herdr_api.prompt):
+                    deliver.flush(aid)
+                self.assertEqual((self.states(aid), len(self.typed())), (["dropped"], before))
+                # what is sent after the withdrawal still goes out
+                store.add_message(aid, "message", "stop")
+                self.assertEqual(deliver.flush(aid), "sent")
+
     def flush_at_once(self, *aids) -> list:
         """One process per assignment id; none types until all have asked for the lock."""
         asked = str(self.temp_dir() / "asked")

@@ -692,7 +692,7 @@ class CommandTest(Case):
         self.ok("send", "A1", "--text", "x")
         store.set_message("A1", 2, state="sent")
         out = self.ok("withdraw", "A1")
-        self.assertIn("Dropped every message still waiting, never typed: message A1/3 (brief), "
+        self.assertIn("Dropped every waiting message that orders work, never typed: message A1/3 (brief), "
                       "message A1/4 (approval), message A1/5 (message).", out)
         self.assertIn("Typed or being typed: message A1/2 (approval).", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
@@ -706,6 +706,15 @@ class CommandTest(Case):
         aid = self.approved()
         self.ok("brief", aid, "--file", self.file("b.md"))
         self.assertIn("Nothing carrying an approval was typed.", self.ok("withdraw", aid))
+
+    def test_withdraw_leaves_the_reporting_rules_of_an_adoption_queued(self):
+        self.worker(state="draft")
+        store.add_message("A1", "adoption", "zasady")
+        store.add_message("A1", "message", "x")
+        out = self.ok("withdraw", "A1")
+        self.assertIn("never typed: message A1/2 (message).", out)
+        self.assertNotIn("adoption", out)
+        self.assertEqual([m["state"] for m in store.messages("A1")], ["queued", "dropped"])
 
     def test_what_sessions_wrote_is_marked_as_data_and_cannot_draw_lines_of_its_own(self):
         self.worker()

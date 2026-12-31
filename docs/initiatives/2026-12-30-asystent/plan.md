@@ -56,7 +56,7 @@ asystent/
 
 **Interfaces (produces):**
 - `state_dir() -> Path`
-- `load() -> dict`: `{"schema": 1, "assistant": None | {"session_id", "socket", "pane_id", "claude_pid", "started"}, "assignments": {}, "watcher": None | {"pid", "session_id", "beat"}}`
+- `load() -> dict`: `{"assistant": None | {"session_id", "socket", "pane_id", "claude_pid", "started"}, "assignments": {}, "watcher": None | {"pid", "session_id", "beat"}}`
 - `update(fn: Callable[[dict], T]) -> T`: under an exclusive `fcntl` lock, atomic replace
 - `new_assignment(title, project, words, use_tech_lead=False, adopted=False) -> str`: ids `A1`, `A2`, ...; fields `title, project, words, state="draft", agent=None, session_id=None, pane_id=None, adopted, use_tech_lead, approvals=[], questions=[], notes=[], stage="", waits_for="", created, last_report=None`
 - `approve(aid, words, covers) -> None`: appends `{"words","date","covers"}` to `approvals`; a `draft` becomes `approved`; empty `words` raises `StoreError`

@@ -176,22 +176,28 @@ def _withdraw(assignment: dict,
     return dropped, typed
 
 
-def _drop_queued(assignment: dict) -> list[dict]:
-    queued = [m for m in assignment["messages"] if m["state"] == "queued"]
+def _drop_queued(assignment: dict, keep: tuple[str, ...] = ()) -> list[dict]:
+    queued = [m for m in assignment["messages"]
+              if m["state"] == "queued" and m["kind"] not in keep]
     for message in queued:
         message["state"] = "dropped"
     return queued
 
 
 def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
-    """Takes back every approval of the assignment and drops every message still waiting.
+    """Takes back every approval of the assignment and drops every waiting message that orders
+    work: an adoption only says how to report, which the session still has to be able to do.
 
     Returns the messages dropped, and those typed or being typed with an approval.
     """
     def take_back(reg: dict) -> tuple[list[dict], list[dict]]:
         assignment = _assignment(reg, aid)
         dropped, typed = _withdraw(assignment, lambda approval: True)
-        dropped += _drop_queued(assignment)
+        dropped += _drop_queued(assignment, keep=("adoption",))
+        for message in assignment["messages"]:
+            # claimed but perhaps not typed yet: the delivery then drops it
+            if message["state"] == "sending" and message["kind"] != "adoption":
+                message["withdrawn"] = True
         return sorted(dropped, key=lambda m: m["n"]), typed
 
     return update(take_back)

@@ -270,8 +270,8 @@ def _settle(target: dict, line: str, enters: int) -> str:
 
 
 def _withdrawn(message: dict) -> bool:
-    """Whether the owner has taken back the approval this message carries."""
-    return "withdrawn" in message.get("approval", {})
+    """Whether the owner has taken back this message, or the approval it carries."""
+    return "withdrawn" in message or "withdrawn" in message.get("approval", {})
 
 
 def _move(aid: str, n: int, was: str, **fields) -> bool:

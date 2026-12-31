@@ -295,7 +295,7 @@ def withdraw(args) -> None:
     dropped, typed = store.withdraw(args.aid)
     print(f"{args.aid} has no approval in force now.")
     if dropped:
-        print(f"Dropped every message still waiting, never typed: {_named(args.aid, dropped)}.")
+        print(f"Dropped every waiting message that orders work, never typed: {_named(args.aid, dropped)}.")
     if typed:
         print(f"Typed or being typed: {_named(args.aid, typed)}. `send` the session: stop, "
               "change nothing more, then report `failed` with what is left behind.")
