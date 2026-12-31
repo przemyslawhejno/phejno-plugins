@@ -15,6 +15,7 @@ from unittest import mock
 from helpers import SCRIPTS, FakeHerdr
 
 import notifier
+import role
 
 # No standard service directories, so nothing installed here can be started by the tests.
 BUS = """<busconfig>
@@ -246,6 +247,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import json
 import notifier
+import role
 
 
 def show(*args):
@@ -384,6 +386,9 @@ class RunTest(Case):
         self.assertFalse(notifier.running())
         first = self.start()
         self.assertTrue(notifier.running())
+        record = json.loads((self.root / "state" / "notifier.lock").read_text(encoding="utf-8"))
+        self.assertEqual(record, {"pid": first.pid, "start": role.started(first.pid),
+                                  "script": str(Path(SCRIPTS) / "asystent.py"), "version": "0.1.0"})
         second = subprocess.run(self.command(), capture_output=True, timeout=5)
         self.assertEqual(second.returncode, 0)
         self.assertIsNone(first.poll())
@@ -398,6 +403,70 @@ class RunTest(Case):
                                       encoding="utf-8", timeout=5)
                 self.assertEqual(done.returncode, 1)
                 self.assertEqual(done.stderr, f"error: {python} with gi (python3-gi) not found\n")
+
+
+# holds the lock as a notifier does, under a command line like one's
+HOLD = ("import fcntl, sys, time; lock = open(sys.argv[2], 'a'); "
+        "fcntl.flock(lock, fcntl.LOCK_EX); print(flush=True); time.sleep(30)")
+
+
+class ReplaceTest(Case):
+    def setUp(self):
+        super().setUp()
+        (self.root / "state").mkdir()
+        self.lock = self.root / "state" / "notifier.lock"
+        self.script = str(Path(SCRIPTS) / "asystent.py")
+        self.spawned = []
+
+    def holder(self, script=None, argv=None, record=None, **fields):
+        script = script or self.script
+        process = subprocess.Popen(
+            [sys.executable, "-c", HOLD, *(argv or [script, str(self.lock), "notifier"])],
+            stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        process.stdout.readline()  # it has the lock
+        self.lock.write_text(record or json.dumps({
+            "pid": process.pid, "start": role.started(process.pid), "script": script,
+            "version": "0.1.0", **fields}), encoding="utf-8")
+        return process
+
+    def replaced(self, process) -> bool:
+        """Whether `start` ended the holder; it starts a new one then, and only then."""
+        self.spawned.clear()
+        spawn = mock.Mock(Popen=lambda argv, **_: self.spawned.append(argv) or mock.Mock(),
+                          DEVNULL=subprocess.DEVNULL)
+        with mock.patch.object(notifier, "subprocess", spawn):
+            notifier.start()
+        ended = process.poll() is not None
+        process.kill()
+        process.wait()
+        expected = [[sys.executable, str(notifier.SCRIPT), "notifier"]] if ended else []
+        self.assertEqual(self.spawned, expected)
+        return ended
+
+    def test_the_one_from_this_folder_and_version_stays(self):
+        self.assertFalse(self.replaced(self.holder()))
+
+    def test_one_from_another_folder_or_version_or_with_its_files_gone_is_replaced(self):
+        old = str(self.root / "0.0.9" / "scripts" / "asystent.py")
+        with self.subTest("another folder"):
+            self.assertTrue(self.replaced(self.holder(old)))
+        with self.subTest("another version"):
+            self.assertTrue(self.replaced(self.holder(version="0.0.9")))
+        with self.subTest("files gone"), mock.patch.object(notifier, "SCRIPT", Path(old)):
+            self.assertTrue(self.replaced(self.holder(old)))
+
+    def test_nothing_is_ended_that_is_not_proven_to_be_a_notifier(self):
+        other = {"version": "0.0.9"}
+        for case, how in {
+            "started at another time": {"start": 1, **other},
+            "not a notifier's command line":
+                {"argv": [self.script, str(self.lock), "serve"], **other},
+            "a record from before": {"record": "123\n"},
+        }.items():
+            with self.subTest(case):
+                self.assertFalse(self.replaced(self.holder(**how)))
 
 
 if __name__ == "__main__":

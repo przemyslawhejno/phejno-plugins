@@ -147,6 +147,7 @@ class DigestTest(Case):
             self.assertIn(part, text)
         self.assertNotIn("\x1b", text)
         self.assertNotIn("left out", text)
+        self.assertLess(text.index(view.DATA_NOTE), text.index("Progress:"))
 
     def test_leaves_out_acknowledged_events_and_closed_assignments(self):
         aid = self.assignment()
@@ -173,6 +174,7 @@ class DigestTest(Case):
         self.assertRegex(text, r"\d+ unacknowledged events left out")
         for n in range(10):
             self.assertIn(f'"tak {n}"', text)
+        self.assertIn(view.DATA_NOTE, text)
 
     def test_names_the_questions_and_approvals_that_do_not_fit(self):
         aid = self.assignment()

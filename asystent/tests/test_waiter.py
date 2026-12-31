@@ -12,7 +12,9 @@ from helpers import FakeHerdr, composer_screen
 import deliver
 import herdr_api
 import notifier
+import role
 import store
+import view
 import waiter
 
 T0 = 1_000_000.0
@@ -181,7 +183,7 @@ class ClaudePidTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.proc = Path(tmp.name)
-        patcher = mock.patch.object(waiter, "PROC", self.proc)
+        patcher = mock.patch.object(role, "PROC", self.proc)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -194,12 +196,12 @@ class ClaudePidTest(unittest.TestCase):
         self.process(SHELL, "sh) (odd", CLAUDE)
         self.process(CLAUDE, "claude", 50)
         self.process(50, "claude", 1)
-        self.assertEqual(waiter.claude_pid(), CLAUDE)
+        self.assertEqual(role.claude_pid(), CLAUDE)
 
     def test_none_without_such_an_ancestor(self):
         self.process(os.getpid(), "claude", SHELL)
         self.process(SHELL, "sh", 0)
-        self.assertIsNone(waiter.claude_pid())
+        self.assertIsNone(role.claude_pid())
 
 
 class WaitCase(unittest.TestCase):
@@ -220,7 +222,7 @@ class WaitCase(unittest.TestCase):
         for patcher in (
             mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": tmp.name + "/state"}),
             mock.patch.object(store, "now", lambda: self.clock),
-            mock.patch.object(waiter, "PROC", self.proc),
+            mock.patch.object(role, "PROC", self.proc),
             mock.patch.object(waiter, "pause", self.pause),
             mock.patch.object(notifier, "show", lambda *args: self.notified.append(args)),
             mock.patch.object(deliver, "sleep", lambda seconds: None),
@@ -275,9 +277,22 @@ class WakeTest(WaitCase):
         self.assertLessEqual(self.clock - T0, 7)
         header, line = text.splitlines()
         self.assertIn("`ack 1`", header)
+        self.assertTrue(header.endswith(view.DATA_NOTE), header)
         self.assertEqual(line, "#1 A1 session docs question: Który format?")
         self.assertEqual(store.unacked()[0]["woken_at"], self.clock)
         self.assertIsNone(self.watcher())
+
+    def test_a_waiter_whose_record_is_cleared_leaves_without_waking(self):
+        self.agents = [agent()]
+        aid = self.new()
+
+        def cleared():
+            store.update(lambda reg: reg.update(watcher=None))
+            store.add_event(aid, "question", "?")
+
+        self.at(5, cleared)
+        self.assertEqual(self.wait(), (0, ""))
+        self.assertIsNone(store.unacked()[0]["woken_at"])
 
     def test_text_from_a_session_stays_on_its_own_line_and_is_cut(self):
         self.agents = [agent()]

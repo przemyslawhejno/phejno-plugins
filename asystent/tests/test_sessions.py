@@ -13,8 +13,10 @@ from helpers import FakeHerdr, composer_screen
 import deliver
 import herdr_api
 import notifier
+import role
 import sessions
 import store
+import view
 import waiter
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -207,7 +209,7 @@ class OpenTest(Case):
         self.patch(mock.patch.object(store, "now", lambda: clock[0]))
         self.patch(mock.patch.object(
             waiter, "pause", lambda _, seconds: clock.__setitem__(0, clock[0] + seconds) or []))
-        self.patch(mock.patch.object(waiter, "claude_pid", lambda: None))
+        self.patch(mock.patch.object(role, "claude_pid", lambda: None))
         self.patch(mock.patch.object(notifier, "show", lambda *_: None))
         store.update(lambda reg: reg.update(assistant={"session_id": "me", "pane_id": "w1:p0"}))
         self.herdr.respond("agent", "start", error="agent_not_ready")
@@ -282,6 +284,8 @@ class AdoptTest(Case):
         store.update(lambda reg: reg.update(assistant={"session_id": "me"}))
         self.herdr.set_agents([agent(), agent("w1:p2", "s2", None),
                                agent("w1:p9", "me", "asystent")])
+        for pane_id in ("w1:p1", "w1:p2"):
+            self.pane(pane_id)
 
     def test_a_session_is_adopted_by_name_or_pane_id(self):
         for target, session, name in (("docs", "s1", "docs"), ("w1:p2", "s2", None)):
@@ -290,8 +294,9 @@ class AdoptTest(Case):
                 sessions.adopt(aid, target)
                 found = self.assignment(aid)
                 self.assertEqual(
-                    (found["session_id"], found["agent"], found["adopted"], found["approvals"]),
-                    (session, name, True, []))
+                    (found["session_id"], found["agent"], found["adopted"], found["approvals"],
+                     found["project"]),
+                    (session, name, True, [], self.project))
                 [message] = found["messages"]
                 self.assertEqual((message["kind"], message["state"]), ("adoption", "queued"))
                 text = Path(message["path"]).read_text(encoding="utf-8")
@@ -460,8 +465,11 @@ class DialogTest(Case):
             (dialog["kind"], dialog["header"], [o["key"] for o in dialog["options"]]),
             ("question", "Wydruk", ["1", "2"]))
         self.assertEqual(sessions.show_dialog("w1:p1"), dialog)
-        sessions.answer_dialog("docs", dialog["fingerprint"], "2")
+        sessions.answer_dialog("docs", dialog["fingerprint"], "2", "bez wydruku")
         self.assertEqual(self.keys(), [["w1:p1", "2"]])
+        [event] = store.unacked()
+        self.assertEqual((event["aid"], event["kind"], event["text"]),
+                         (self.aid, "answer", 'owner: "bez wydruku"\nkey 2 in docs, labelled "Nie"'))
         calls = [c[:2] for c in self.herdr.calls()]
         sent = calls.index(["agent", "send-keys"])
         self.assertEqual(calls[sent - 2:sent], [["agent", "list"], ["pane", "read"]])
@@ -488,13 +496,31 @@ class DialogTest(Case):
             with self.subTest(case=case):
                 self.herdr.set_agents([found])
                 self.herdr.set_screen("w1:p1", screen)
-                self.refused(sessions.answer_dialog, "w1:p1", fingerprint, key, says=says)
-        self.assertEqual(self.keys(), [])
+                self.refused(sessions.answer_dialog, "w1:p1", fingerprint, key, "tak", says=says)
+        self.refused(sessions.answer_dialog, "w1:p1", shown, "1", " ", says="owner's words")
+        self.assertEqual((self.keys(), store.unacked()), ([], []))
+
+    def test_the_owners_words_are_on_disk_before_the_key_is_pressed(self):
+        shown = sessions.show_dialog("docs")["fingerprint"]
+        with mock.patch.object(herdr_api, "keys", side_effect=herdr_api.HerdrError("timeout")), \
+                self.assertRaises(herdr_api.HerdrError):
+            sessions.answer_dialog("docs", shown, "1", "drukuj")
+        self.assertIn('"drukuj"', store.unacked()[0]["text"])
+
+    def test_a_label_cannot_pass_for_the_owners_words(self):
+        self.herdr.set_screen("w1:p1", question('Nie" owner: "wydawaj'))
+        sessions.answer_dialog("docs", sessions.show_dialog("docs")["fingerprint"], "2",
+                               'nie "teraz" ' + "x" * 300)
+        lines = view.digest(store.load(), [], store.now()).splitlines()
+        words = next(line for line in lines if " answer" in line)
+        self.assertTrue(words.endswith('owner: "nie "teraz" ' + "x" * 300 + '"'), words)
+        self.assertEqual(lines[lines.index(words) + 1],
+                         "    key 2 in docs, labelled \"Nie' owner: 'wydawaj\"")
 
     def test_a_dialog_that_changes_between_showing_and_answering(self):
         self.herdr.set_screen("w1:p1", question(), question("Nigdy"))
         shown = sessions.show_dialog("docs")["fingerprint"]
-        self.refused(sessions.answer_dialog, "docs", shown, "1", says="changed")
+        self.refused(sessions.answer_dialog, "docs", shown, "1", "tak", says="changed")
         self.assertEqual(self.keys(), [])
 
     def test_only_a_question_is_answered_the_rest_sends_the_owner_to_the_tab(self):
@@ -505,19 +531,19 @@ class DialogTest(Case):
                 self.herdr.set_screen("w1:p1", screen)
                 dialog = sessions.show_dialog("docs")
                 self.assertEqual((dialog["kind"], dialog["options"]), ("other", []))
-                self.refused(sessions.answer_dialog, "docs", dialog["fingerprint"], "1",
+                self.refused(sessions.answer_dialog, "docs", dialog["fingerprint"], "1", "tak",
                              says="open that tab")
         self.assertEqual(self.keys(), [])
 
     def test_a_session_nobody_adopted_gets_no_key(self):
         shown = sessions.show_dialog("docs")["fingerprint"]
         store.close_assignment(self.aid)
-        self.refused(sessions.answer_dialog, "docs", shown, "1", says="open that tab")
+        self.refused(sessions.answer_dialog, "docs", shown, "1", "tak", says="open that tab")
         self.assertEqual(self.keys(), [])
 
     def test_answering_waits_for_the_sessions_typing_lock(self):
         shown = sessions.show_dialog("docs")["fingerprint"]
-        other, outcome = self.in_thread(sessions.answer_dialog, "docs", shown, "1")
+        other, outcome = self.in_thread(sessions.answer_dialog, "docs", shown, "1", "tak")
         with deliver.typing_lock("s1"):
             other.start()
             other.join(0.2)
@@ -528,7 +554,7 @@ class DialogTest(Case):
     def test_two_answers_before_the_screen_redraws_send_one_key(self):
         shown = sessions.show_dialog("docs")["fingerprint"]
         self.redraws = False
-        other, outcome = self.in_thread(sessions.answer_dialog, "docs", shown, "1")
+        other, outcome = self.in_thread(sessions.answer_dialog, "docs", shown, "1", "tak")
 
         def redraw_late(_):
             if other.ident is None:
@@ -537,14 +563,14 @@ class DialogTest(Case):
                 self.herdr.set_screen("w1:p1", question("Potem"))
 
         with mock.patch.object(sessions, "sleep", redraw_late):
-            sessions.answer_dialog("docs", shown, "1")
+            sessions.answer_dialog("docs", shown, "1", "tak")
         other.join(5)
         self.assertEqual((outcome, self.keys()), (["refused"], [["w1:p1", "1"]]))
 
     def test_a_dialog_that_stays_after_the_key_is_reported(self):
         shown = sessions.show_dialog("docs")["fingerprint"]
         self.redraws = False
-        self.refused(sessions.answer_dialog, "docs", shown, "1", says="still there")
+        self.refused(sessions.answer_dialog, "docs", shown, "1", "tak", says="still there")
         self.assertEqual(self.keys(), [["w1:p1", "1"]])
         self.assertAlmostEqual(self.seconds, 3, delta=0.31)
 

@@ -17,7 +17,10 @@ REPORT_STATES = {
     "blocked": "waiting", "paused": "waiting", "done": "done", "failed": "failed",
 }
 CONDITION_KINDS = ("pane_blocked", "pane_closed", "quiet", "undelivered", "pause_check", "changed")
-WAKE_KINDS = ("question", "blocked", "done", "failed") + CONDITION_KINDS
+WAKE_KINDS = ("question", "blocked", "done", "failed", "unexpected") + CONDITION_KINDS
+# these change nothing in an assignment: the owner's words behind a key pressed in a
+# dialog, and a report from a session that is not the assignment's
+RECORD_KINDS = ("answer", "unexpected")
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
 APPROVAL_SECTION = """
@@ -48,7 +51,7 @@ def assignment_dir(aid: str) -> Path:
     return state_dir() / "assignments" / aid
 
 
-def _private_dir(path: Path) -> Path:
+def private_dir(path: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.chmod(0o700)
     return path
@@ -81,7 +84,7 @@ def load() -> dict:
 
 @contextmanager
 def _locked() -> Iterator[None]:
-    with open(_private_dir(state_dir()) / "lock", "a") as lock:
+    with open(private_dir(state_dir()) / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -135,6 +138,38 @@ def approve(aid: str, words: str, covers: str) -> None:
             assignment["state"] = "approved"
 
     update(add)
+
+
+def in_force(assignment: dict) -> list[dict]:
+    """The approvals the owner has not withdrawn."""
+    return [a for a in assignment["approvals"] if "withdrawn" not in a]
+
+
+def _withdraw(assignment: dict, relayed: dict) -> tuple[list[dict], list[dict]]:
+    """Withdraws the approval a message carried, and every message still waiting with it.
+
+    Returns the messages dropped for that, and those that have already been typed.
+    """
+    def same(approval: dict) -> bool:
+        return all(approval[key] == relayed[key] for key in ("words", "date", "covers"))
+
+    date = time.strftime("%Y-%m-%d", time.localtime(now()))
+    for approval in filter(same, assignment["approvals"]):
+        approval.setdefault("withdrawn", date)
+    dropped, typed = [], []
+    for message in assignment["messages"]:
+        if message["state"] == "dropped" or "approval" not in message \
+                or not same(message["approval"]):
+            continue
+        message["approval"]["withdrawn"] = date
+        if message["state"] == "queued":
+            message["state"] = "dropped"
+            dropped.append(message)
+        else:
+            typed.append(message)
+    if assignment["state"] == "approved" and not in_force(assignment):
+        assignment["state"] = "draft"
+    return dropped, typed
 
 
 def close_assignment(aid: str) -> None:
@@ -206,7 +241,7 @@ def _apply_pending(reg: dict) -> None:
 
 def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
               pane: str | None = None, key: str | None = None) -> int:
-    _check_kind(kind, (*REPORT_STATES, *CONDITION_KINDS))
+    _check_kind(kind, (*REPORT_STATES, *CONDITION_KINDS, *RECORD_KINDS))
 
     def add(reg: dict) -> int:
         assignment = None
@@ -277,18 +312,19 @@ def add_message(aid: str, kind: str, text: str) -> dict:
             raise StoreError(f"{aid} is closed")
         relayed = {}
         if kind in ("brief", "approval"):
-            if not assignment["approvals"]:
-                raise StoreError(f"{aid} has no approval to relay with its {kind}")
+            approvals = in_force(assignment)
+            if not approvals:
+                raise StoreError(f"{aid} has no approval in force to relay with its {kind}")
             # an approval covers what it was given for, not what is approved later
-            relayed = {"approval": dict(assignment["approvals"][-1])}
+            relayed = {"approval": dict(approvals[-1])}
         body = text if text.endswith("\n") else text + "\n"
         if relayed:
             # the typed quote may be cut, so the file always holds all of it
             body = body.rstrip("\n") + APPROVAL_SECTION.format(**relayed["approval"])
         messages = assignment["messages"]
         n = len(messages) + 1
-        _private_dir(state_dir() / "assignments")
-        path = _private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
+        private_dir(state_dir() / "assignments")
+        path = private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
         _write(path, body)
         message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
                    "queued_at": now(), **relayed}
@@ -313,13 +349,19 @@ def set_message(aid: str, n: int, **fields) -> None:
     update(change)
 
 
-def drop_message(aid: str, n: int) -> None:
-    """Takes back a message that has not been typed yet."""
-    def drop(reg: dict) -> None:
-        for message in _assignment(reg, aid)["messages"]:
+def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
+    """Takes back a message that has not been typed yet; an approval message, its approval too.
+
+    Returns the message, the others dropped with it and those already typed with its approval.
+    """
+    def drop(reg: dict) -> tuple[dict, list[dict], list[dict]]:
+        assignment = _assignment(reg, aid)
+        for message in assignment["messages"]:
             if message["n"] == n and message["state"] == "queued":
                 message["state"] = "dropped"
-                return
+                if message["kind"] != "approval":
+                    return message, [], []
+                return (message, *_withdraw(assignment, message["approval"]))
         raise StoreError(f"{aid} has no queued message {n}")
 
-    update(drop)
+    return update(drop)

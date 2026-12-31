@@ -197,7 +197,11 @@ class FakeHerdr:
                 client, _ = self._server.accept()
             except OSError:
                 return
-            request = json.loads(client.makefile("rb").readline())
+            line = client.makefile("rb").readline()
+            if not line:
+                client.close()  # connected only to see whether a server is there
+                continue
+            request = json.loads(line)
             subscriptions = request["params"]["subscriptions"]
             self.subscriptions.append(subscriptions)
             missing = [s["pane_id"] for s in subscriptions if s.get("pane_id") in self.missing_panes]

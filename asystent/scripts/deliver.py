@@ -159,6 +159,9 @@ def _deliver(aid: str, session_id: str) -> str:
         held = held or _composer_refusal(pane_id)
     except herdr_api.HerdrError:
         held = "held:unknown"
+    # the approval can be withdrawn while herdr answers, so this is looked at last
+    if any(m["n"] == n and _withdrawn(m) for m in store.messages(aid)):
+        held = "nothing"
     if held:
         _move(aid, n, "sending", state="queued")
         return held
@@ -235,12 +238,20 @@ def _settle(target: dict, line: str, enters: int) -> str:
         enters -= 1
 
 
+def _withdrawn(message: dict) -> bool:
+    """Whether the owner has taken back the approval this message carries."""
+    return "withdrawn" in message.get("approval", {})
+
+
 def _move(aid: str, n: int, was: str, **fields) -> bool:
     """Changes a message only while its state is `was`: others write it while we work."""
     def change(reg: dict) -> bool:
         for message in reg["assignments"][aid]["messages"]:
             if message["n"] == n and message["state"] == was:
                 message.update(fields)
+                # put back by a delivery, it must not wait to be typed again
+                if message["state"] == "queued" and _withdrawn(message):
+                    message["state"] = "dropped"
                 return True
         return False
 
