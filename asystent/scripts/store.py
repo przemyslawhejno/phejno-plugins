@@ -145,21 +145,19 @@ def in_force(assignment: dict) -> list[dict]:
     return [a for a in assignment["approvals"] if "withdrawn" not in a]
 
 
-def _withdraw(assignment: dict, relayed: dict) -> tuple[list[dict], list[dict]]:
-    """Withdraws the approval a message carried, and every message still waiting with it.
+def _withdraw(assignment: dict,
+              covered: Callable[[dict], bool]) -> tuple[list[dict], list[dict]]:
+    """Withdraws the approvals `covered` picks, and every message still waiting with one.
 
-    Returns the messages dropped for that, and those that have already been typed.
+    Returns the messages dropped for that, and those typed or being typed with one.
     """
-    def same(approval: dict) -> bool:
-        return all(approval[key] == relayed[key] for key in ("words", "date", "covers"))
-
     date = time.strftime("%Y-%m-%d", time.localtime(now()))
-    for approval in filter(same, assignment["approvals"]):
+    for approval in filter(covered, assignment["approvals"]):
         approval.setdefault("withdrawn", date)
     dropped, typed = [], []
     for message in assignment["messages"]:
         if message["state"] == "dropped" or "approval" not in message \
-                or not same(message["approval"]):
+                or not covered(message["approval"]):
             continue
         message["approval"]["withdrawn"] = date
         if message["state"] == "queued":
@@ -170,6 +168,11 @@ def _withdraw(assignment: dict, relayed: dict) -> tuple[list[dict], list[dict]]:
     if assignment["state"] == "approved" and not in_force(assignment):
         assignment["state"] = "draft"
     return dropped, typed
+
+
+def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
+    """Takes back every approval of the assignment; returns as `_withdraw` does."""
+    return update(lambda reg: _withdraw(_assignment(reg, aid), lambda approval: True))
 
 
 def close_assignment(aid: str) -> None:
@@ -361,7 +364,9 @@ def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
                 message["state"] = "dropped"
                 if message["kind"] != "approval":
                     return message, [], []
-                return (message, *_withdraw(assignment, message["approval"]))
+                relayed = message["approval"]
+                return (message, *_withdraw(assignment, lambda approval: all(
+                    approval[key] == relayed[key] for key in ("words", "date", "covers"))))
         raise StoreError(f"{aid} has no queued message {n}")
 
     return update(drop)
