@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -10,6 +12,7 @@ import time
 from pathlib import Path
 
 import herdr_api
+import role
 import store
 from herdr_api import Events, HerdrError
 
@@ -124,10 +127,64 @@ def running() -> bool:
         return False
 
 
-def start() -> None:
-    """Starts the notifier detached, with its output in a log; a second one just ends."""
-    if running():
+def _version() -> str:
+    """The plugin's version in the folder this code came from."""
+    try:
+        manifest = SCRIPT.parent.parent / ".claude-plugin" / "plugin.json"
+        return json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def _record() -> dict | None:
+    """What the running notifier wrote about itself."""
+    try:
+        record = json.loads(_lock_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _outdated(record: dict) -> bool:
+    script = record.get("script")
+    return script != str(SCRIPT) or record.get("version") != _version() \
+        or not os.path.isfile(script)
+
+
+def _proven(record: dict) -> bool:
+    """Whether the recorded process is still that notifier: a process id gets reused."""
+    pid = record.get("pid")
+    if not isinstance(pid, int) or pid <= 1 or role.started(pid) != record.get("start"):
+        return False
+    try:
+        argv = (role.PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return b"notifier" in argv and any(os.path.basename(a) == os.fsencode(SCRIPT.name)
+                                       for a in argv)
+
+
+def _end(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
         return
+    for _ in range(40):
+        if not running():
+            return
+        time.sleep(0.05)
+
+
+def start() -> None:
+    """Starts the notifier detached, with its output in a log; a second one just ends.
+
+    One left running by another folder or version of the plugin is ended first.
+    """
+    if running():
+        record = _record()
+        if not (record and _outdated(record) and _proven(record)):
+            return
+        _end(record["pid"])
     with open(store.state_dir() / "notifier.log", "a") as log:
         child = subprocess.Popen(
             [sys.executable, str(SCRIPT), "notifier"], stdin=subprocess.DEVNULL,
@@ -135,7 +192,8 @@ def start() -> None:
     threading.Thread(target=child.wait, daemon=True).start()
 
 
-def _child_can_run() -> bool:
+def can_run() -> bool:
+    """Whether a notification can be shown here."""
     try:
         return not subprocess.run([SYSTEM_PYTHON, "-c", "from gi.repository import Gio, GLib"],
                                   capture_output=True, timeout=30).returncode
@@ -144,7 +202,7 @@ def _child_can_run() -> bool:
 
 
 def run() -> int:
-    if not _child_can_run():
+    if not can_run():
         print(f"error: {SYSTEM_PYTHON} with gi (python3-gi) not found", file=sys.stderr)
         return 1
     store.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -156,7 +214,8 @@ def run() -> int:
         else:
             return 0
         lock.truncate(0)
-        lock.write(f"{os.getpid()}\n")
+        json.dump({"pid": os.getpid(), "start": role.started(os.getpid()),
+                   "script": str(SCRIPT), "version": _version()}, lock)
         lock.flush()
         watch = _Watch()
         while True:

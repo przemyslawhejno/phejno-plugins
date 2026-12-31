@@ -144,7 +144,7 @@ def rebind(aid: str, target: str) -> None:
             raise Refused(f"{target} does not continue {aid}: the session id, the pane "
                           f"({pane_id}) and the name ({name}) all differ")
         cwd = _cwd(found)
-        if not _inside(cwd, assignment["project"]):
+        if not inside(cwd, assignment["project"]):
             raise Refused(f"{target} works in {cwd or 'a folder herdr does not show'}, "
                           f"not in the project of {aid} ({assignment['project']})")
         # a delivery to the old session would otherwise write its id back
@@ -194,8 +194,9 @@ def answer_dialog(target: str, fingerprint: str, key: str, owner_words: str) -> 
         if chosen is None:
             raise Refused(f"{key!r} is not an option of the dialog in {target}")
         # first: a key once pressed must never be left without the words behind it
-        store.add_event(aid, "answer", f'key {key} ({chosen}) in {target}; owner: "{owner_words}"',
-                        pane=pane_id)
+        label_shown = view.one_line(chosen, 80).replace('"', "'")
+        store.add_event(aid, "answer", f'owner: "{owner_words}"\nkey {key} in '
+                        f'{view.one_line(target, 80)}, labelled "{label_shown}"', pane=pane_id)
         herdr_api.keys(pane_id, key)
         # still locked: a second answer must not read the screen before it is redrawn
         _await_gone(target, pane_id, dialog["fingerprint"])
@@ -260,11 +261,11 @@ def _refuse_second_session(aid: str, assignment: dict, agents: list[dict]) -> No
                       "use rebind if it goes on there")
 
 
-def _inside(cwd: str | None, project: str) -> bool:
-    if not cwd or not os.path.isabs(project):
+def inside(path: str | None, folder: str) -> bool:
+    if not path or not os.path.isabs(folder):
         return False
-    root = os.path.realpath(project)
-    return os.path.commonpath([root, os.path.realpath(cwd)]) == root
+    root = os.path.realpath(folder)
+    return os.path.commonpath([root, os.path.realpath(path)]) == root
 
 
 def _free_session(reg: dict, agents: list[dict], target: str, aid: str) -> dict:

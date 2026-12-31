@@ -17,9 +17,10 @@ REPORT_STATES = {
     "blocked": "waiting", "paused": "waiting", "done": "done", "failed": "failed",
 }
 CONDITION_KINDS = ("pane_blocked", "pane_closed", "quiet", "undelivered", "pause_check", "changed")
-WAKE_KINDS = ("question", "blocked", "done", "failed") + CONDITION_KINDS
-# kept for the record only: the owner's words behind a key pressed in a dialog
-RECORD_KINDS = ("answer",)
+WAKE_KINDS = ("question", "blocked", "done", "failed", "unexpected") + CONDITION_KINDS
+# these change nothing in an assignment: the owner's words behind a key pressed in a
+# dialog, and a report from a session that is not the assignment's
+RECORD_KINDS = ("answer", "unexpected")
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
 APPROVAL_SECTION = """
@@ -50,7 +51,7 @@ def assignment_dir(aid: str) -> Path:
     return state_dir() / "assignments" / aid
 
 
-def _private_dir(path: Path) -> Path:
+def private_dir(path: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.chmod(0o700)
     return path
@@ -83,7 +84,7 @@ def load() -> dict:
 
 @contextmanager
 def _locked() -> Iterator[None]:
-    with open(_private_dir(state_dir()) / "lock", "a") as lock:
+    with open(private_dir(state_dir()) / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -289,8 +290,8 @@ def add_message(aid: str, kind: str, text: str) -> dict:
             body = body.rstrip("\n") + APPROVAL_SECTION.format(**relayed["approval"])
         messages = assignment["messages"]
         n = len(messages) + 1
-        _private_dir(state_dir() / "assignments")
-        path = _private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
+        private_dir(state_dir() / "assignments")
+        path = private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
         _write(path, body)
         message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
                    "queued_at": now(), **relayed}

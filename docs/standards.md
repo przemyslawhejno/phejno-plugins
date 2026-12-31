@@ -20,7 +20,7 @@ Conventions for this repository (Claude Code plugin marketplace: Markdown skills
 ## Suite
 
 - Suite: `python3 -m unittest discover tech-lead/tests`, `python3 -m unittest discover status-report/tests` and `python3 -m unittest discover asystent/tests`
-- Suite time: 1.11s (2026-11-12, 174 tests)
+- Suite time: 36s (2026-12-31, 488 tests in the three suites, load 4)
 
 ## Checks
 

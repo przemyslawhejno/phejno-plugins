@@ -21,6 +21,10 @@ sleep = time.sleep
 FOLLOW_S = 5
 UNWATCHED_AGAIN_S = 10 * 60
 STAGE_WIDTH = 40
+# every report is read again on each change of the register, and shown in the digest
+REPORT_LIMIT = 4000
+NO_NOTIFICATIONS = (f"Desktop notifications do not work here: {notifier.SYSTEM_PYTHON} with gi "
+                    "(python3-gi) is missing.")
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
 APPROVAL = """# {aid} {title}: an approval
 
@@ -71,7 +75,8 @@ def _say(aid: str, n: int, state: str, held: str | None) -> None:
         print(f"{name} is held ({held}) after typing began: it will NOT be retried; "
               "look at the session's tab.")
     elif state == "sending":
-        print(f"{name} is being typed right now.")
+        print(f"{name}: typing began and is not confirmed; it will not be retried; "
+              "if it stays so, look at the tab.")
     elif state == "dropped":
         print(f"{name} was dropped and will not be typed.")
     else:
@@ -79,11 +84,17 @@ def _say(aid: str, n: int, state: str, held: str | None) -> None:
 
 
 def start(args) -> None:
-    role.take()
+    previous = role.take()
     print(f"Wrote {role.write_launcher()}")
     notifier.start()
     print("This session is the assistant.\n")
+    if not notifier.can_run():
+        print(f"{NO_NOTIFICATIONS}\n")
     reg = store.load()
+    if previous:
+        assistant = reg["assistant"]
+        notifier.show("Asystent", "Rolę asystenta przejęła inna sesja "
+                      f"(panel {assistant['pane_id']}).", assistant["session_id"], "takeover")
     agents = herdr_api.agents()
     print(view.digest(reg, agents, store.now()))
     found = view.unadopted(reg, agents)
@@ -96,14 +107,18 @@ def start(args) -> None:
 
 def session_start() -> None:
     """The assistant's memory, restored after a start, resume, `/clear` or compaction."""
-    role.write_launcher()  # the plugin may have been updated since `start`
-    note = ""
+    notes = ""
+    try:
+        role.write_launcher()  # the plugin may have been updated since `start`
+    except OSError as error:
+        notes += f"the launcher could not be written ({error}).\n"
     try:
         agents = herdr_api.agents()
     except herdr_api.HerdrError as error:
         agents = []
-        note = f"herdr did not answer ({error}): the sessions shown below are not current.\n"
-    print(note + view.digest(store.load(), agents, store.now()))
+        notes += (f"herdr did not answer ({view.one_line(str(error), 200)}): the sessions "
+                  "shown below are not current.\n")
+    print(notes + view.digest(store.load(), agents, store.now()))
 
 
 def new(args) -> None:
@@ -117,9 +132,13 @@ def approve(args) -> None:
     print(f"Approval recorded for {args.aid}.")
     running = assignment["pane_id"] and not assignment.get("left_tab")
     if assignment["adopted"] or running:
-        message = store.add_message(
-            args.aid, "approval", APPROVAL.format(aid=args.aid, title=assignment["title"]))
+        title = view.one_line(assignment["title"], view.EVENT_WIDTH)
+        message = store.add_message(args.aid, "approval",
+                                    APPROVAL.format(aid=args.aid, title=title))
         _deliver(args.aid, message["n"])
+    elif any(m["kind"] == "brief" and m["state"] == "queued" for m in assignment["messages"]):
+        print("The queued brief carries the earlier approval only; for this one to be typed, "
+              "run `approve` again after `open`.")
 
 
 def brief(args) -> None:
@@ -168,16 +187,45 @@ def send(args) -> None:
 
 
 def note(args) -> None:
+    _assignment(args.aid)  # the digest shows the notes of open assignments only
     store.note(args.aid, args.kind, args.text)
     print(f"Noted for {args.aid}.")
 
 
 def ack(args) -> None:
+    before = {e["seq"] for e in store.unacked()}
     store.ack(args.seq)
-    print(f"Acknowledged up to {args.seq}.")
+    after = {e["seq"] for e in store.unacked()}
+    done = sorted(before - after)
+    left = sorted(seq for seq in after if seq <= args.seq)
+    if done:
+        print(f"Acknowledged {_numbers(done)}.")
+    if left:
+        print(f"Still unacknowledged, not yet shown to you by a wake: {_numbers(left)}.")
+    if not (done or left):
+        print(f"Nothing to acknowledge up to {args.seq}.")
+
+
+def _numbers(seqs: list[int]) -> str:
+    return ", ".join(f"#{seq}" for seq in seqs)
+
+
+def drop(args) -> None:
+    name = f"message {args.aid}/{args.n}"
+    try:
+        store.drop_message(args.aid, args.n)
+    except store.StoreError:
+        state = next((m["state"] for m in store.messages(args.aid) if m["n"] == args.n), None)
+        if state in ("sending", "sent", "received"):
+            raise role.Refused(f"too late: {name} is {state}, so it cannot be taken back; "
+                               "send a correction") from None
+        raise
+    print(f"{name} dropped; it will not be typed.")
 
 
 def close(args) -> None:
+    dropped = [f"message {args.aid}/{m['n']} ({m['kind']})"
+               for m in store.messages(args.aid) if m["state"] == "queued"]
     store.close_assignment(args.aid)
     pane_id = store.load()["assignments"][args.aid]["pane_id"]
     if pane_id:
@@ -186,16 +234,20 @@ def close(args) -> None:
         except herdr_api.HerdrError:
             pass  # the pane is often gone by now
     print(f"{args.aid} closed.")
+    if dropped:
+        print(f"Dropped, never typed: {', '.join(dropped)}.")
 
 
 def dialog(args) -> None:
     shown = sessions.show_dialog(args.target)
-    print(f"{args.target} shows a {shown['kind']} dialog: {view.one_line(shown['header'], 200)}")
-    print(shown["question"])
+    print(view.DATA_NOTE)
+    print(f"{args.target} shows a dialog ({shown['kind']}): {view.one_line(shown['header'], 200)}")
+    # indented, so that nothing in it passes for a line of this command
+    print(f"    {view.verbatim(shown['question'])}")
     for option in shown["options"]:
-        print(f"{option['key']}. {option['label']}")
+        print(f"{option['key']}. {view.one_line(option['label'], 500)}")
         if option["description"]:
-            print(f"   {option['description']}")
+            print(f"   {view.one_line(option['description'], 2000)}")
     if shown["kind"] == "question":
         print(f"\nAnswer with: answer {args.target} --fingerprint {shown['fingerprint']} "
               '--key <number> --owner-words "<what the owner said>"')
@@ -213,6 +265,8 @@ def notify(args) -> None:
     reg = store.load()
     if args.aid not in reg["assignments"]:
         raise role.Refused(f"unknown assignment: {args.aid}")
+    if not notifier.can_run():
+        raise role.Refused(NO_NOTIFICATIONS)
     title = view.one_line(reg["assignments"][args.aid]["title"], STAGE_WIDTH)
     # a slot of its own: the end of the assistant's turn would replace it
     notifier.show(f"Asystent: {args.aid} {title}", args.text,
@@ -225,8 +279,11 @@ def report(args) -> None:
     assignment = reg["assignments"].get(args.aid)
     if assignment is None:
         raise role.Refused(f"unknown assignment: {args.aid}")
+    if len(args.text) > REPORT_LIMIT:
+        raise role.Refused(f"the text is over {REPORT_LIMIT} characters: "
+                           "put the rest in a file and pass --file")
     text, tag = args.text, (args.tag or "").strip()
-    file = os.path.abspath(args.file) if args.file else None
+    file = os.path.realpath(args.file) if args.file else None
     if file and not os.path.isfile(file):
         raise role.Refused(f"no such file: {file}")
     if args.kind == "done" and not (file or tag or COMMIT.search(text)):
@@ -239,19 +296,27 @@ def report(args) -> None:
             raise role.Refused(f"message {args.message} of {args.aid} was never typed")
     if tag:
         text = f"{text} (tag: {tag})"
+    own_folder = str(store.assignment_dir(args.aid).absolute())
+    if file and not any(sessions.inside(file, root)
+                        for root in (assignment["project"], own_folder)):
+        # said first, so that no cut hides it: the assistant is about to be told to open it
+        text = f"(file outside the project) {text}"
 
     pane_id = os.environ.get("HERDR_PANE_ID")
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     # a moved pane changes its id; the same session in it is no stranger
     expected = bool(pane_id) and pane_id == assignment["pane_id"] \
         or bool(session_id) and session_id == assignment["session_id"]
+    kind = args.kind
     if not expected:
-        text = f"(unexpected pane {pane_id or 'none'}) {text}"
-    seq = store.add_event(args.aid, args.kind, text, file=file, pane=pane_id)
-    if args.message is not None:
+        # its own kind: it wakes the assistant and applies to nothing
+        kind, text = "unexpected", f"(unexpected pane {pane_id or 'none'}) {kind}: {text}"
+    seq = store.add_event(args.aid, kind, text, file=file, pane=pane_id)
+    if expected and args.message is not None:
         store.set_message(args.aid, args.message, state="received")
     print(f"Recorded #{seq} for {args.aid}."
-          + ("" if expected else " Marked: unexpected pane."))
+          + ("" if expected else " Marked: unexpected pane, so it changes nothing.")
+          + (f" {args.aid} is closed." if assignment["state"] == "closed" else ""))
 
     if expected and pane_id and assignment["state"] != "closed":
         stage = args.text if args.kind == "progress" \
@@ -314,7 +379,7 @@ def table(args) -> None:
         except (herdr_api.HerdrError, store.StoreError) as error:
             if not args.follow:
                 raise
-            text = f"error: {error}"
+            text = f"error: {view.one_line(str(error), 200)}"
         if not args.follow:
             print(text)
             return
@@ -332,8 +397,9 @@ def machine(args) -> None:
 COMMANDS = {
     "start": start, "new": new, "approve": approve, "brief": brief, "open": open_,
     "adopt": adopt, "rebind": rebind, "send": send, "note": note, "ack": ack, "close": close,
+    "drop": drop,
     "dialog": dialog, "answer": answer, "notify": notify, "report": report, "show": show,
     "focus": focus, "table": table, "machine": machine,
 }
 ASSISTANT_ONLY = ("new", "approve", "brief", "open", "adopt", "rebind", "send", "note", "ack",
-                  "close", "dialog", "answer", "notify")
+                  "close", "drop", "dialog", "answer", "notify")

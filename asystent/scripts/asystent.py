@@ -55,6 +55,7 @@ def parser():
     sub.add_argument("kind", choices=store.NOTE_KINDS)
     sub.add_argument("text")
     add("ack").add_argument("seq", type=int)
+    add("drop", "aid").add_argument("n", type=int)
     add("close", "aid")
     add("dialog", "target")
     sub = add("answer", "target")
@@ -78,7 +79,10 @@ def parser():
 
 
 def _error(error: Exception) -> str:
-    text = " ".join(str(error).split())
+    import view
+
+    # herdr's messages and folder names can carry what a session chose
+    text = view.one_line(str(error), 1000)
     # what the modules raise on purpose reads as it is; anything else says what it was
     if type(error).__name__ in ("HerdrError", "StoreError", "Refused"):
         return text

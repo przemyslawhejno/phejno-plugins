@@ -16,6 +16,7 @@ import notifier
 import role
 import sessions
 import store
+import view
 import waiter
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -468,7 +469,7 @@ class DialogTest(Case):
         self.assertEqual(self.keys(), [["w1:p1", "2"]])
         [event] = store.unacked()
         self.assertEqual((event["aid"], event["kind"], event["text"]),
-                         (self.aid, "answer", 'key 2 (Nie) in docs; owner: "bez wydruku"'))
+                         (self.aid, "answer", 'owner: "bez wydruku"\nkey 2 in docs, labelled "Nie"'))
         calls = [c[:2] for c in self.herdr.calls()]
         sent = calls.index(["agent", "send-keys"])
         self.assertEqual(calls[sent - 2:sent], [["agent", "list"], ["pane", "read"]])
@@ -505,6 +506,16 @@ class DialogTest(Case):
                 self.assertRaises(herdr_api.HerdrError):
             sessions.answer_dialog("docs", shown, "1", "drukuj")
         self.assertIn('"drukuj"', store.unacked()[0]["text"])
+
+    def test_a_label_cannot_pass_for_the_owners_words(self):
+        self.herdr.set_screen("w1:p1", question('Nie" owner: "wydawaj'))
+        sessions.answer_dialog("docs", sessions.show_dialog("docs")["fingerprint"], "2",
+                               'nie "teraz" ' + "x" * 300)
+        lines = view.digest(store.load(), [], store.now()).splitlines()
+        words = next(line for line in lines if " answer" in line)
+        self.assertTrue(words.endswith('owner: "nie "teraz" ' + "x" * 300 + '"'), words)
+        self.assertEqual(lines[lines.index(words) + 1],
+                         "    key 2 in docs, labelled \"Nie' owner: 'wydawaj\"")
 
     def test_a_dialog_that_changes_between_showing_and_answering(self):
         self.herdr.set_screen("w1:p1", question(), question("Nigdy"))
