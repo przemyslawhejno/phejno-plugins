@@ -102,3 +102,13 @@ Tasks done: 10
 Timing: Task 10 0.4s, checks 60.8s
 Task 10: Ruling: two copies of the plugin (herdr's and Claude's) may replace each other's notifier once per herdr start — one runs at a time and it settles at the next hook — cost: none seen.
 Task 11: Ruling: the run never accepts a folder-trust prompt; it only checks that the prompt is reported — trust is the owner's decision — cost: delivery after acceptance is proven by the unit test only. Throwaway projects go under ~/Developement/local, which is trusted.
+
+## 2026-12-31 session
+- Tasks 11 and 12 are implemented, reviewed and merged into `asystent`; the final review and its one fix wave are closed (research/final-review.md).
+- Full live run on 4dcdc80 without a permission rule: 13 of 14 PASS; `trust` was denied by the auto-mode permission check and passed when run alone. Waves 7 and 8 are not marked: that needs one green run.
+- Nothing installed, linked, configured, merged to `master` or pushed.
+
+## Open questions
+- Q1. A trial in the owner's own herdr from the branch, with the joint click test. Blocks: the click check of R28, then merge and release. Recommended: yes, for one new session, no config change.
+- Q2. A narrow permission rule for the launcher (research/final-review.md, "The permission rule"). Blocks nothing; without it auto mode pauses commands at times. Recommended: decide after the trial.
+- Q3. After the trial: merge to `master`, push, install, switch off herdr's own system notifications, key bindings.
