@@ -206,6 +206,12 @@ def bring_owner(target: str) -> None:
     herdr_api.focus(_find(target, herdr_api.agents())["pane_id"])
 
 
+def open_assistant() -> None:
+    """A new tab in front of the owner; the session in it takes the role itself."""
+    pane = herdr_api.call("tab", "create", "--label", "asystent", "--focus")["root_pane"]
+    herdr_api.call("pane", "run", pane["pane_id"], 'claude "/asystent:start"')
+
+
 @contextmanager
 def _tying() -> Iterator[None]:
     """One at a time may tie an assignment to a session."""

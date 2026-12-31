@@ -5,8 +5,14 @@ from __future__ import annotations
 
 import os
 import re
+import select
+import sys
+import termios
 import time
+import tty
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import deliver
 import herdr_api
@@ -412,27 +418,56 @@ def focus(args) -> None:
         return
     assistant = store.load()["assistant"]
     found = assistant and herdr_api.resolve(assistant, herdr_api.agents())
-    if not found:
-        raise role.Refused("no assistant session is running")
-    herdr_api.focus(found["pane_id"])
+    if found:
+        herdr_api.focus(found["pane_id"])
+    else:
+        sessions.open_assistant()
+
+
+@contextmanager
+def _single_keys() -> Iterator[bool]:
+    """Keys arrive without Enter and unechoed; False when there is no keyboard."""
+    if not sys.stdin.isatty():
+        yield False
+        return
+    before = termios.tcgetattr(sys.stdin)
+    tty.setcbreak(sys.stdin, termios.TCSANOW)
+    try:
+        yield True
+    finally:
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, before)
+
+
+def _asked_to_close(keyboard: bool) -> bool:
+    """Waits for the next frame of the table; `q` or a closed terminal ends it."""
+    if not keyboard:
+        sleep(FOLLOW_S)
+        return False
+    if not select.select([sys.stdin], [], [], FOLLOW_S)[0]:
+        return False
+    typed = os.read(sys.stdin.fileno(), 1024)
+    return not typed or b"q" in typed
 
 
 def table(args) -> None:
-    while True:
-        try:
-            text = view.table(store.load(), herdr_api.agents(), store.now())
-        except (herdr_api.HerdrError, store.StoreError) as error:
-            if not args.follow:
-                raise
-            text = f"error: {view.one_line(str(error), 200)}"
-        if not args.follow:
-            print(text)
-            return
-        print(f"\033[H\033[2J{text}", flush=True)
-        try:
-            sleep(FOLLOW_S)
-        except KeyboardInterrupt:
-            return
+    def current() -> str:
+        return view.table(store.load(), herdr_api.agents(), store.now())
+
+    if not args.follow:
+        print(current())
+        return
+    with _single_keys() as keyboard:
+        while True:
+            try:
+                text = current()
+            except (herdr_api.HerdrError, store.StoreError) as error:
+                text = f"error: {view.one_line(str(error), 200)}"
+            print(f"\033[H\033[2J{text}", flush=True)
+            try:
+                if _asked_to_close(keyboard):
+                    return
+            except KeyboardInterrupt:
+                return
 
 
 def machine(args) -> None:

@@ -62,7 +62,8 @@ with open(root / "lock", "w") as lock:
         finish({"workspaces": state.get("workspaces", [])})
     if args[:2] in (["workspace", "create"], ["tab", "create"]):
         n = state["made"] = state.get("made", 0) + 1
-        pane = {"pane_id": f"w9:p{n}", "tab_id": f"w9:t{n}", "cwd": args[args.index("--cwd") + 1]}
+        cwd = args[args.index("--cwd") + 1] if "--cwd" in args else "/"
+        pane = {"pane_id": f"w9:p{n}", "tab_id": f"w9:t{n}", "cwd": cwd}
         state.setdefault("panes", {})[pane["pane_id"]] = pane
         (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
         finish({"tab": {"tab_id": pane["tab_id"]}, "root_pane": pane})

@@ -1,0 +1,22 @@
+id = "phejno.asystent"
+name = "asystent"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "A key to the assistant session, a popup with its progress table, and clickable notifications"
+platforms = ["linux"]
+
+[[startup]]
+command = ["python3", "scripts/asystent.py", "notifier", "--detach"]
+
+[[actions]]
+id = "open"
+title = "Go to the assistant"
+command = ["python3", "scripts/asystent.py", "focus", "--assistant"]
+
+[[panes]]
+id = "register"
+title = "Assistant: progress"
+placement = "popup"
+width = "80%"
+height = "60%"
+command = ["python3", "scripts/asystent.py", "table", "--follow"]

@@ -16,6 +16,44 @@ claude plugins install asystent@phejno-plugins
 
 The plugin adds no permission rules and does not edit herdr's configuration.
 
+### In herdr (optional)
+
+```bash
+herdr plugin install przemyslawhejno/phejno-plugins/asystent
+```
+
+It adds an action that goes to the assistant (and opens one in a new tab when none is running), a popup with the progress table (`q` closes it) and the start of the notification process with herdr. Lines for `~/.config/herdr/config.toml`, yours to add; pick other keys if these are taken, then run `herdr server reload-config`.
+
+```toml
+[[keys.command]]
+key = "prefix+a"
+type = "plugin_action"
+command = "phejno.asystent.open"
+description = "assistant"
+
+[[keys.command]]
+key = "prefix+shift+a"
+type = "shell"
+command = '"$HERDR_BIN_PATH" plugin pane open --plugin phejno.asystent --entrypoint register'
+description = "assistant: progress"
+
+# each pane's assignment and stage in the sidebar, the ones that need you first
+[ui]
+agent_panel_sort = "priority"
+
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["$task", "$stage"], ["agent"]]
+```
+
+Where `[ui]` or `[ui.sidebar.agents]` is already in the file, add the lines to it instead of repeating the header.
+
+herdr's own system notifications cannot be clicked and double the plugin's. Switching them off is your choice, and worth making only after a click on one of the plugin's notifications has opened its session:
+
+```toml
+[ui.toast]
+delivery = "off"
+```
+
 ## First use
 
 1. Open a herdr tab of its own for the assistant and start `claude`.
@@ -47,6 +85,7 @@ Before typing into a pane the plugin reads its input field twice, 300 ms apart, 
 
 ```bash
 claude plugins uninstall asystent@phejno-plugins
+herdr plugin uninstall phejno.asystent   # and the lines you added to config.toml
 rm -rf ~/.local/state/asystent
 ```
 
@@ -54,4 +93,4 @@ Close the assistant's session first, and end the notification process if one is 
 
 ## Commands
 
-The assistant runs them through `<state directory>/bin/asystent`. For you: `asystent table` (the register, `--follow` to keep it on screen), `asystent show <id>` (one assignment in full) and `asystent machine` (load, memory, power, working sessions).
+The assistant runs them through `<state directory>/bin/asystent`. For you: `asystent table` (the register, `--follow` to keep it on screen until `q`), `asystent show <id>` (one assignment in full) and `asystent machine` (load, memory, power, working sessions).

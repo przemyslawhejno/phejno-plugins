@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import termios
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -658,8 +659,6 @@ class CommandTest(Case):
         self.ok("focus", "--assistant", pane="w1:p1", session="s1")
         self.assertEqual(self.calls("agent", "focus"),
                          [["agent", "focus", "w1:p1"], ["agent", "focus", "w1:p0"]])
-        self.herdr.set_agents([])
-        self.fails("focus", "--assistant", says="no assistant")
 
     def test_table_machine_and_a_table_that_keeps_following(self):
         self.worker()
@@ -679,6 +678,25 @@ class CommandTest(Case):
         self.assertIn("Zlecenie", out)
         self.assertIn("error: server_gone", out)
 
+    def test_q_closes_the_following_table_and_leaves_the_terminal_as_it_was(self):
+        master, keyboard = os.openpty()
+        self.addCleanup(os.close, master)
+        stdin = open(keyboard, encoding="utf-8")
+        self.addCleanup(stdin.close)
+        before = termios.tcgetattr(keyboard)
+        keys = iter([b"x", b"q"])
+
+        def frame(*_):
+            os.write(master, next(keys))
+            return "Zlecenie"
+
+        with mock.patch.object(commands.view, "table", frame), \
+                mock.patch.object(commands, "sleep", side_effect=AssertionError("no keys read")), \
+                mock.patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(asystent.main(["table", "--follow"]), 0)
+        self.assertEqual(out.getvalue().count("Zlecenie"), 2)  # another key does not close it
+        self.assertEqual(termios.tcgetattr(keyboard), before)
+
     def test_every_failure_is_one_error_line(self):
         self.fails("close", "A9", says="unknown assignment: A9")
         self.fails("nothing", says="nothing")
@@ -689,6 +707,26 @@ class CommandTest(Case):
         self.fails("focus", "csv", says="agent_not_found")
         with mock.patch.object(commands.view, "machine", side_effect=KeyError("x")):
             self.fails("machine", says="KeyError")
+
+
+class HerdrPluginCommandsTest(Case):
+    """What the herdr manifest runs, possibly before there ever was an assistant."""
+
+    def test_with_no_live_assistant_its_key_opens_one_in_a_new_tab(self):
+        opened = [["tab", "create", "--label", "asystent", "--focus"],
+                  ["pane", "run", "w9:p1", 'claude "/asystent:start"']]
+        self.ok("focus", "--assistant")  # never started
+        self.assertEqual(self.herdr.calls()[-2:], opened)
+        self.ok("start")
+        self.herdr.set_agents([])
+        self.ok("focus", "--assistant")  # started and gone
+        opened[1][2] = "w9:p2"
+        self.assertEqual(self.herdr.calls()[-2:], opened)
+        self.assertEqual(self.calls("agent", "focus"), [])
+
+    def test_the_notifier_can_be_left_running_by_a_caller_that_ends(self):
+        self.ok("notifier", "--detach")  # before anything has made the state folder
+        self.assertEqual(self.started, [[sys.executable, str(notifier.SCRIPT), "notifier"]])
 
 
 class ReportTest(Case):
