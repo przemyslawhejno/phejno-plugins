@@ -100,8 +100,10 @@ def _hook(command: str) -> int:
 
         hook_input = json.load(sys.stdin)
         if not role.rebind_assistant(hook_input):
-            offered = command == "hook-session-start" and hook_input.get("session_id")
-            line = role.offer() if offered else ""
+            line = ""
+            if command == "hook-session-start" and hook_input.get("session_id"):
+                role.release_left(hook_input)
+                line = role.offer()
             if line:
                 print(line)
             return 0
@@ -113,7 +115,7 @@ def _hook(command: str) -> int:
         if command == "hook-session-start":
             import commands
 
-            commands.session_start()
+            commands.session_start(hook_input["session_id"])
             return 0
         import notifier
         import waiter

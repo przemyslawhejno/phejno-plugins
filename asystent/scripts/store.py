@@ -140,6 +140,38 @@ def approve(aid: str, words: str, covers: str) -> None:
     update(add)
 
 
+def in_force(assignment: dict) -> list[dict]:
+    """The approvals the owner has not withdrawn."""
+    return [a for a in assignment["approvals"] if "withdrawn" not in a]
+
+
+def _withdraw(assignment: dict, relayed: dict) -> tuple[list[dict], list[dict]]:
+    """Withdraws the approval a message carried, and every message still waiting with it.
+
+    Returns the messages dropped for that, and those that have already been typed.
+    """
+    def same(approval: dict) -> bool:
+        return all(approval[key] == relayed[key] for key in ("words", "date", "covers"))
+
+    date = time.strftime("%Y-%m-%d", time.localtime(now()))
+    for approval in filter(same, assignment["approvals"]):
+        approval.setdefault("withdrawn", date)
+    dropped, typed = [], []
+    for message in assignment["messages"]:
+        if message["state"] == "dropped" or "approval" not in message \
+                or not same(message["approval"]):
+            continue
+        message["approval"]["withdrawn"] = date
+        if message["state"] == "queued":
+            message["state"] = "dropped"
+            dropped.append(message)
+        else:
+            typed.append(message)
+    if assignment["state"] == "approved" and not in_force(assignment):
+        assignment["state"] = "draft"
+    return dropped, typed
+
+
 def close_assignment(aid: str) -> None:
     def close(reg: dict) -> None:
         assignment = _assignment(reg, aid)
@@ -280,10 +312,11 @@ def add_message(aid: str, kind: str, text: str) -> dict:
             raise StoreError(f"{aid} is closed")
         relayed = {}
         if kind in ("brief", "approval"):
-            if not assignment["approvals"]:
-                raise StoreError(f"{aid} has no approval to relay with its {kind}")
+            approvals = in_force(assignment)
+            if not approvals:
+                raise StoreError(f"{aid} has no approval in force to relay with its {kind}")
             # an approval covers what it was given for, not what is approved later
-            relayed = {"approval": dict(assignment["approvals"][-1])}
+            relayed = {"approval": dict(approvals[-1])}
         body = text if text.endswith("\n") else text + "\n"
         if relayed:
             # the typed quote may be cut, so the file always holds all of it
@@ -310,19 +343,28 @@ def set_message(aid: str, n: int, **fields) -> None:
         for message in _assignment(reg, aid)["messages"]:
             if message["n"] == n:
                 message.update(fields)
+                # a delivery that could not type it puts it back; not if withdrawn meanwhile
+                if message["state"] == "queued" and "withdrawn" in message.get("approval", {}):
+                    message["state"] = "dropped"
                 return
         raise StoreError(f"{aid} has no message {n}")
 
     update(change)
 
 
-def drop_message(aid: str, n: int) -> None:
-    """Takes back a message that has not been typed yet."""
-    def drop(reg: dict) -> None:
-        for message in _assignment(reg, aid)["messages"]:
+def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
+    """Takes back a message that has not been typed yet; an approval message, its approval too.
+
+    Returns the message, the others dropped with it and those already typed with its approval.
+    """
+    def drop(reg: dict) -> tuple[dict, list[dict], list[dict]]:
+        assignment = _assignment(reg, aid)
+        for message in assignment["messages"]:
             if message["n"] == n and message["state"] == "queued":
                 message["state"] = "dropped"
-                return
+                if message["kind"] != "approval":
+                    return message, [], []
+                return (message, *_withdraw(assignment, message["approval"]))
         raise StoreError(f"{aid} has no queued message {n}")
 
-    update(drop)
+    return update(drop)

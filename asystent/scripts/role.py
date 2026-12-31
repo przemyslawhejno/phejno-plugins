@@ -18,6 +18,8 @@ import store
 PROC = Path("/proc")
 # what the launcher runs: the plugin folder this module was loaded from
 SCRIPT = Path(__file__).resolve().with_name("asystent.py")
+LEFT = ("Asystent nie pilnuje sesji: w jego karcie wznowiono inną rozmowę. Przywróci go "
+        "/asystent:start w tej karcie albo /resume rozmowy asystenta.")
 
 
 class Refused(Exception):
@@ -64,17 +66,22 @@ def claude_pid() -> int | None:
     return None
 
 
+def _shown(pane_id: str) -> str | None:
+    """The session id herdr shows in this pane, or None when it shows none or does not answer."""
+    try:
+        found = herdr_api.agent(pane_id)
+    except herdr_api.HerdrError:
+        return None
+    return herdr_api.session_id(found) if found else None
+
+
 def caller_id() -> str | None:
     """The session id of whoever runs this command, or None when it cannot be told for sure."""
     own = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
     if not own:
         return None
     pane_id = os.environ.get("HERDR_PANE_ID")
-    try:
-        found = herdr_api.agent(pane_id) if pane_id else None
-    except herdr_api.HerdrError:
-        found = None
-    shown = herdr_api.session_id(found) if found else None
+    shown = _shown(pane_id) if pane_id else None
     # a `claude` started from a pane inherits the pane, not the session shown there
     return None if shown and shown != own else own
 
@@ -100,6 +107,14 @@ def _assigned(reg: dict, session_id: str, pane_id: str | None) -> str | None:
     """The open assignment this session, or whatever runs in this pane, works on."""
     return next((aid for aid, a in reg["assignments"].items() if a["state"] != "closed"
                  and (a["session_id"] == session_id or pane_id and a["pane_id"] == pane_id)), None)
+
+
+def _claimed(assistant: dict, pane_id: str | None) -> str | None:
+    """The pane id by which open work can claim a new process of the assistant.
+
+    herdr uses pane ids again, so None when it shows the assistant's own session there.
+    """
+    return None if pane_id and _shown(pane_id) == assistant["session_id"] else pane_id
 
 
 def require() -> None:
@@ -162,7 +177,8 @@ def take() -> str | None:
     if previous and (not own and _running(previous) or not same and _alive(previous)):
         raise Refused(f"another session is the assistant (pane {previous.get('pane_id')}); "
                       "this one is read-only: use only `table`, `show` and `machine`")
-    aid = None if own and same else _assigned(reg, session_id, pane_id)
+    aid = None if own and same else _assigned(
+        reg, session_id, _claimed(previous, pane_id) if same else pane_id)
     if aid:
         raise Refused(f"this session or its pane works on {aid}, so it cannot be the "
                       "assistant; start the assistant in a tab of its own")
@@ -189,12 +205,17 @@ def rebind_assistant(hook_input: dict) -> bool:
 
     Hook input alone moves nothing: anyone can write it. The registered session id
     counts from the registered process, or once that is gone; a new id only from
-    that process after `/clear`. The register is written only when something changed.
+    that process after `/clear`. The register is written only when something changed, and
+    the owner is told when the role moves to a new process that may be another session.
     """
     session_id = hook_input.get("session_id")
-    if not session_id or not _same_herdr(store.load()["assistant"]):
+    assistant = store.load()["assistant"]
+    if not session_id or not _same_herdr(assistant):
         return False
     claude, pane_id = claude_pid(), os.environ.get("HERDR_PANE_ID")
+    claimed = pane_id
+    if assistant["session_id"] == session_id and not _running(assistant):
+        claimed = _claimed(assistant, pane_id)
 
     def followed(reg: dict) -> dict | None:
         """The assistant's record as this hook leaves it; None for anyone else."""
@@ -207,7 +228,7 @@ def rebind_assistant(hook_input: dict) -> bool:
             if not (same or hook_input.get("source") == "clear"):
                 return None
         elif not same or assistant.get("claude_pid") and (
-                not claude or _running(assistant) or _assigned(reg, session_id, pane_id)):
+                not claude or _running(assistant) or _assigned(reg, session_id, claimed)):
             return None
         return {**assistant, "session_id": session_id, "claude_pid": claude,
                 "claude_start": claude and started(claude),
@@ -217,17 +238,65 @@ def rebind_assistant(hook_input: dict) -> bool:
     found = followed(reg)
     if found is None:
         return False
-    if found != reg["assistant"]:
-        def follow(reg: dict) -> bool:
-            found = followed(reg)
-            if found:
-                reg["assistant"] = found
-            return bool(found)
+    if found == reg["assistant"]:
+        return True
 
-        try:
-            return store.update(follow)
-        except OSError:
-            pass  # still the assistant's: its waiter has to start, and it reports the disk
+    def follow(reg: dict) -> tuple[dict, dict] | None:
+        found = followed(reg)
+        if not found:
+            return None
+        before, reg["assistant"] = reg["assistant"], found
+        return before, found
+
+    try:
+        moved = store.update(follow)
+    except OSError:
+        return True  # still the assistant's: its waiter has to start, and it reports the disk
+    if not moved:
+        return False
+    before, after = moved
+    if before.get("claude_pid") not in (None, after["claude_pid"]) \
+            and _elsewhere(session_id, pane_id):
+        tell_takeover(after)
+    return True
+
+
+def _elsewhere(session_id: str, pane_id: str | None) -> bool:
+    """Whether anything but the hook's input says that another session is calling."""
+    if not pane_id or (os.environ.get("CLAUDE_CODE_SESSION_ID") or session_id) != session_id:
+        return True
+    shown = _shown(pane_id)
+    return bool(shown) and shown != session_id
+
+
+def release_left(hook_input: dict) -> None:
+    """After `/resume` of another conversation in the assistant's process, stops the watching.
+
+    The role stays with the conversation that was left. Its waiter goes, as nothing would
+    hear it, so reports count as unwatched and reach the owner.
+    """
+    session_id = hook_input.get("session_id")
+    assistant = store.load()["assistant"]
+    if hook_input.get("source") != "resume" or not session_id or not _same_herdr(assistant) \
+            or session_id == assistant["session_id"] or not _own(assistant, claude_pid()):
+        return
+    store.update(lambda reg: reg.update(watcher=None))
+    _tell(session_id, LEFT, "left")
+
+
+def tell_takeover(assistant: dict) -> bool:
+    """Tells the owner that the role has moved; False when that could not be done."""
+    body = f"Rolę asystenta przejęła inna sesja (panel {assistant.get('pane_id') or '-'})."
+    return _tell(assistant["session_id"], body, "takeover")
+
+
+def _tell(session_id: str, body: str, slot: str) -> bool:
+    try:
+        import notifier
+
+        notifier.show("Asystent", body, session_id, slot)
+    except Exception:  # a notification that fails changes nothing about the role
+        return False
     return True
 
 

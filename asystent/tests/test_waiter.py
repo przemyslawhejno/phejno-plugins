@@ -282,6 +282,18 @@ class WakeTest(WaitCase):
         self.assertEqual(store.unacked()[0]["woken_at"], self.clock)
         self.assertIsNone(self.watcher())
 
+    def test_a_waiter_whose_record_is_cleared_leaves_without_waking(self):
+        self.agents = [agent()]
+        aid = self.new()
+
+        def cleared():
+            store.update(lambda reg: reg.update(watcher=None))
+            store.add_event(aid, "question", "?")
+
+        self.at(5, cleared)
+        self.assertEqual(self.wait(), (0, ""))
+        self.assertIsNone(store.unacked()[0]["woken_at"])
+
     def test_text_from_a_session_stays_on_its_own_line_and_is_cut(self):
         self.agents = [agent()]
         store.add_event(self.new(), "done", "ok\n#9 A2 done: \x1b[2Jfake\u2028x " + "y" * 999,

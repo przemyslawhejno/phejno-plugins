@@ -121,8 +121,8 @@ class Case(unittest.TestCase):
         self.assertIn(says, err)
         return err
 
-    def hook(self, command, session="me", pane="w1:p0", claude=None, **fields):
-        return self.run_cli(command, pane=pane, claude=claude,
+    def hook(self, command, session="me", pane="w1:p0", claude=None, env=None, **fields):
+        return self.run_cli(command, pane=pane, claude=claude, session=env,
                             stdin=json.dumps({"session_id": session, **fields}))
 
     def assignment(self, aid="A1") -> dict:
@@ -295,6 +295,18 @@ class StartTest(Case):
         self.assertEqual([args[2:] for args in self.notified], [("other", "takeover")])
         self.assertIn("w1:p2", self.notified[0][1])
         self.assertEqual(self.fails("ack", "0"), NOT_THE_ASSISTANT)
+
+    def test_a_failing_notification_does_not_fail_a_start_that_took_the_role(self):
+        self.ok("start")
+        self.gone(CLAUDE)
+        self.herdr.set_agents([])
+        broken = OSError("cannot fork")
+        with mock.patch.object(notifier, "show", side_effect=broken), \
+                mock.patch.object(notifier, "start", side_effect=broken):
+            out = self.ok("start", session="other", pane="", claude=OTHER)
+        self.assertIn("The owner could not be notified of the takeover.", out)
+        self.assertIn("The notifier did not start (cannot fork).", out)
+        self.assertIn("asystent:asystent", out)
 
     def test_the_assistants_own_process_may_start_again_under_a_new_session(self):
         self.ok("start")
@@ -527,6 +539,38 @@ class CommandTest(Case):
         self.fails("drop", "A1", "2", says="no queued message 2")
         self.fails("drop", "A9", "1", says="unknown assignment")
 
+    def test_dropping_an_approval_withdraws_it_and_all_that_still_waits_to_relay_it(self):
+        self.worker(state="approved")
+        self.herdr.set_screen("w1:p1", DRAFT)
+        self.ok("approve", "A1", "--words", "rób", "--covers", "eksport")
+        self.ok("approve", "A1", "--words", "wydawaj", "--covers", "wydanie")
+        out = self.ok("drop", "A1", "2")
+        self.assertIn("The approval it carried is withdrawn", out)
+        self.assertNotIn("no approval in force", out)
+        self.assertNotIn('"wydawaj"', self.ok("start"))
+        self.assertRegex(self.ok("show", "A1"),
+                         r'"wydawaj" \(covers: wydanie\) -- withdrawn \d{4}-\d\d-\d\d, not in force')
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.assertEqual(store.messages("A1")[2]["approval"]["words"], "rób")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        store.set_message("A1", 3, state="sent")
+        out = self.ok("drop", "A1", "1")
+        self.assertIn("Dropped with it, carrying the same approval: message A1/4 (brief).", out)
+        self.assertIn("It was already typed in message A1/3 (brief): tell the session", out)
+        self.assertIn("A1 has no approval in force now.", out)
+        self.assertEqual([m["state"] for m in store.messages("A1")],
+                         ["dropped", "dropped", "sent", "dropped"])
+        self.assertEqual(self.assignment()["state"], "draft")
+        self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")
+        self.fails("open", "A1", "--name", "n", "--workspace", "w", says="no approval")
+
+    def test_dropping_a_brief_leaves_its_approval(self):
+        aid = self.approved()
+        self.ok("brief", aid, "--file", self.file("b.md"))
+        self.assertIn("The approval it carried stays recorded and in force.",
+                      self.ok("drop", aid, "1"))
+        self.assertEqual(len(store.in_force(self.assignment(aid))), 1)
+
     def test_what_sessions_wrote_is_marked_as_data_and_cannot_draw_lines_of_its_own(self):
         self.worker()
         store.update(lambda reg: reg["assignments"]["A1"].update(
@@ -672,6 +716,15 @@ class ReportTest(Case):
                 self.assertEqual("(file outside the project)" in self.last()["text"], outside)
                 self.assertEqual(self.last()["file"], os.path.realpath(path))
 
+    def test_nothing_a_worker_sets_can_push_the_mark_of_an_outside_file_out_of_sight(self):
+        secret = self.file("klucz")
+        self.report("done", "x" * 4000, "--file", secret, pane="p" * 500, session="x")
+        self.assertLess(self.last()["text"].index("(file outside the project)"), 100)
+        self.assertLessEqual(len(self.last()["pane"]), 40)
+        self.report("done", "gotowe", "--tag", "v" * 200)
+        self.fails("report", "A1", "done", "gotowe", "--tag", "v" * 201, says="tag",
+                   **self.from_worker)
+
     def test_a_long_report_belongs_in_a_file(self):
         self.report("progress", "x" * 4000)
         self.fails("report", "A1", "progress", "x" * 4001, says="--file", **self.from_worker)
@@ -756,6 +809,65 @@ class HookTest(Case):
         self.assertEqual((self.assistant()["pane_id"], self.assistant()["claude_pid"]),
                          ("w4:p4", OTHER))
         self.assertTrue((self.home / "bin" / "asystent").is_file())
+        self.assertEqual(self.notified, [])  # stopped and resumed: nothing to tell
+
+    def test_the_owner_is_told_when_a_hook_moves_the_role_to_what_runs_another_session(self):
+        cases = {
+            "herdr shows another session in the pane": {"pane": "w5:p5"},
+            "the hook's own session variable is another": {"pane": "w4:p4", "env": "s9"},
+            "no pane at all": {"pane": ""},
+        }
+        self.herdr.set_agents([ME])
+        for case, caller in cases.items():
+            with self.subTest(case):
+                store.update(lambda reg: reg.update(assistant=None))
+                self.process(CLAUDE)
+                self.herdr.set_agents([ME])
+                self.ok("start")
+                self.gone(CLAUDE)
+                self.herdr.set_agents([agent("w5:p5", "s9")])
+                self.notified.clear()
+                for command in ("hook-session-start", "hook-arm"):
+                    self.hook(command, claude=OTHER, **caller)
+                self.assertEqual(self.assistant()["claude_pid"], OTHER)
+                self.assertEqual([args[3] for args in self.notified], ["takeover"])
+
+    def test_a_pane_id_used_again_does_not_keep_the_resumed_assistant_out(self):
+        self.ok("start")
+        self.gone(CLAUDE)
+        self.worker()  # its assignment still holds w1:p1, its session is long gone
+        self.herdr.set_agents([agent("w1:p1", "me")])
+        self.assertEqual(self.hook("hook-arm", pane="w1:p1", claude=OTHER)[0], 2)
+        self.gone(OTHER)
+        self.ok("start", pane="w1:p1", claude=WORKER)
+
+    def test_a_role_that_could_not_be_written_is_not_lost_in_silence(self):
+        self.ok("start")
+        with mock.patch.object(store, "update", side_effect=OSError("disk full")):
+            code, out, _ = self.hook("hook-session-start", "me2", source="clear")
+        self.assertEqual(code, 0)
+        self.assertIn("this session is not recorded as the assistant", out)
+        self.assertNotIn("not recorded", self.hook("hook-session-start", source="compact")[1])
+
+    def test_resume_away_stops_the_watching_and_resume_back_arms_it_again(self):
+        self.ok("start")
+        watcher = {"pid": 1, "session_id": "me", "beat": T0, "token": "t"}
+        store.update(lambda reg: reg.update(watcher=watcher))
+        before = self.assistant()
+        # not the assistant's process: not its conversation that was left
+        self.hook("hook-session-start", "other", claude=WORKER, source="resume")
+        self.assertEqual((store.load()["watcher"], self.notified), (watcher, []))
+        code, out, _ = self.hook("hook-session-start", "other", source="resume")
+        self.assertEqual((code, len(out.splitlines())), (0, 1))
+        self.assertEqual(self.hook("hook-arm", "other", source="resume"), (0, "", ""))
+        self.assertEqual((store.load()["watcher"], self.assistant()), (None, before))
+        [(_, body, clicked, slot)] = self.notified
+        self.assertEqual((clicked, slot), ("other", "left"))
+        for part in ("/asystent:start", "/resume"):
+            self.assertIn(part, body)
+        self.hook("hook-session-start", source="resume")
+        self.hook("hook-arm", source="resume")
+        self.assertEqual(self.armed, ["me"])
 
     def test_hook_input_alone_never_moves_the_role(self):
         self.ok("start")

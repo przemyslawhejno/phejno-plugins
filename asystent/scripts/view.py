@@ -150,6 +150,7 @@ def full(aid: str, assignment: dict) -> str:
              f"request, in the owner's words: {verbatim(assignment['words']) or '-'}",
              "", "Approvals:"]
     lines += [f'{a["date"]}: "{verbatim(a["words"])}" (covers: {verbatim(a["covers"])})'
+              + (f" -- withdrawn {a['withdrawn']}, not in force" if "withdrawn" in a else "")
               for a in assignment["approvals"]]
     lines += ["", "Questions:"]
     lines += [f"question {q['seq']} ({'open' if q['answered_at'] is None else 'answered'}): "
@@ -201,7 +202,7 @@ def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
                       for q in _questions(assignment)]
         approvals += [(a["date"], (aid, f'{aid} {a["date"]}: "{verbatim(a["words"])}" '
                                         f'(covers: {verbatim(a["covers"])})', True))
-                      for a in assignment["approvals"]]
+                      for a in store.in_force(assignment)]
         notes += [(n["time"], (aid, f"{aid} {n['kind']}: {verbatim(n['text'])}", False))
                   for n in assignment["notes"]]
     events = []

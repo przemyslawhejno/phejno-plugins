@@ -62,8 +62,8 @@ def open_session(aid: str, name: str, workspace_label: str, force: bool = False)
     with _tying():
         reg = store.load()
         assignment = open_assignment(reg, aid)
-        if not assignment["approvals"]:
-            raise Refused(f"{aid} has no approval from the owner")
+        if not store.in_force(assignment):
+            raise Refused(f"{aid} has no approval from the owner in force")
         if not any(m["kind"] == "brief" and m["state"] == "queued" for m in assignment["messages"]):
             raise Refused(f"{aid} has no brief waiting to be typed")
         project = assignment["project"]

@@ -23,6 +23,8 @@ UNWATCHED_AGAIN_S = 10 * 60
 STAGE_WIDTH = 40
 # every report is read again on each change of the register, and shown in the digest
 REPORT_LIMIT = 4000
+TAG_LIMIT = 200
+PANE_WIDTH = 40
 NO_NOTIFICATIONS = (f"Desktop notifications do not work here: {notifier.SYSTEM_PYTHON} with gi "
                     "(python3-gi) is missing.")
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
@@ -86,15 +88,16 @@ def _say(aid: str, n: int, state: str, held: str | None) -> None:
 def start(args) -> None:
     previous = role.take()
     print(f"Wrote {role.write_launcher()}")
-    notifier.start()
+    try:
+        notifier.start()
+    except Exception as error:  # the role is taken: the rest has to be said
+        print(f"The notifier did not start ({view.one_line(str(error), 200)}).")
     print("This session is the assistant.\n")
     if not notifier.can_run():
         print(f"{NO_NOTIFICATIONS}\n")
     reg = store.load()
-    if previous:
-        assistant = reg["assistant"]
-        notifier.show("Asystent", "Rolę asystenta przejęła inna sesja "
-                      f"(panel {assistant['pane_id']}).", assistant["session_id"], "takeover")
+    if previous and not role.tell_takeover(reg["assistant"]):
+        print("The owner could not be notified of the takeover.\n")
     agents = herdr_api.agents()
     print(view.digest(reg, agents, store.now()))
     found = view.unadopted(reg, agents)
@@ -105,7 +108,7 @@ def start(args) -> None:
         print("\nSessions not adopted: none")
 
 
-def session_start() -> None:
+def session_start(session_id: str) -> None:
     """The assistant's memory, restored after a start, resume, `/clear` or compaction."""
     notes = ""
     try:
@@ -118,7 +121,12 @@ def session_start() -> None:
         agents = []
         notes += (f"herdr did not answer ({view.one_line(str(error), 200)}): the sessions "
                   "shown below are not current.\n")
-    print(notes + view.digest(store.load(), agents, store.now()))
+    reg = store.load()
+    if reg["assistant"]["session_id"] != session_id:  # `/clear`, and the write failed
+        notes += ("the register could not be written, so this session is not recorded as the "
+                  "assistant and nothing is watched: repair the state directory, then run "
+                  "/asystent:start.\n")
+    print(notes + view.digest(reg, agents, store.now()))
 
 
 def new(args) -> None:
@@ -213,7 +221,7 @@ def _numbers(seqs: list[int]) -> str:
 def drop(args) -> None:
     name = f"message {args.aid}/{args.n}"
     try:
-        store.drop_message(args.aid, args.n)
+        message, dropped, typed = store.drop_message(args.aid, args.n)
     except store.StoreError:
         state = next((m["state"] for m in store.messages(args.aid) if m["n"] == args.n), None)
         if state in ("sending", "sent", "received"):
@@ -221,6 +229,21 @@ def drop(args) -> None:
                                "send a correction") from None
         raise
     print(f"{name} dropped; it will not be typed.")
+    if message["kind"] == "brief":
+        print("The approval it carried stays recorded and in force.")
+    if message["kind"] != "approval":
+        return
+    print("The approval it carried is withdrawn: no later brief relays it.")
+
+    def named(found: list[dict]) -> str:
+        return ", ".join(f"message {args.aid}/{m['n']} ({m['kind']})" for m in found)
+
+    if dropped:
+        print(f"Dropped with it, carrying the same approval: {named(dropped)}.")
+    if typed:
+        print(f"It was already typed in {named(typed)}: tell the session it no longer holds.")
+    if not store.in_force(_assignment(args.aid)):
+        print(f"{args.aid} has no approval in force now.")
 
 
 def close(args) -> None:
@@ -283,6 +306,8 @@ def report(args) -> None:
         raise role.Refused(f"the text is over {REPORT_LIMIT} characters: "
                            "put the rest in a file and pass --file")
     text, tag = args.text, (args.tag or "").strip()
+    if len(tag) > TAG_LIMIT:
+        raise role.Refused(f"the tag is over {TAG_LIMIT} characters")
     file = os.path.realpath(args.file) if args.file else None
     if file and not os.path.isfile(file):
         raise role.Refused(f"no such file: {file}")
@@ -302,7 +327,8 @@ def report(args) -> None:
         # said first, so that no cut hides it: the assistant is about to be told to open it
         text = f"(file outside the project) {text}"
 
-    pane_id = os.environ.get("HERDR_PANE_ID")
+    # anyone's to set, and said before the mark of an outside file, so cut to size
+    pane_id = view.one_line(os.environ.get("HERDR_PANE_ID") or "", PANE_WIDTH) or None
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     # a moved pane changes its id; the same session in it is no stranger
     expected = bool(pane_id) and pane_id == assignment["pane_id"] \
