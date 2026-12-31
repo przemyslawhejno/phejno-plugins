@@ -413,15 +413,10 @@ def show(args) -> None:
 
 
 def focus(args) -> None:
-    if not args.assistant:
-        sessions.bring_owner(args.target)
-        return
-    assistant = store.load()["assistant"]
-    found = assistant and herdr_api.resolve(assistant, herdr_api.agents())
-    if found:
-        herdr_api.focus(found["pane_id"])
+    if args.assistant:
+        sessions.bring_assistant()
     else:
-        sessions.open_assistant()
+        sessions.bring_owner(args.target)
 
 
 @contextmanager

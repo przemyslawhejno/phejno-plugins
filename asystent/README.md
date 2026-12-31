@@ -22,7 +22,9 @@ The plugin adds no permission rules and does not edit herdr's configuration.
 herdr plugin install przemyslawhejno/phejno-plugins/asystent
 ```
 
-It adds an action that goes to the assistant (and opens one in a new tab when none is running), a popup with the progress table (`q` closes it) and the start of the notification process with herdr. Lines for `~/.config/herdr/config.toml`, yours to add; pick other keys if these are taken, then run `herdr server reload-config`.
+herdr keeps its own copy: after each update of the Claude plugin run `herdr plugin update` too, or the key, the popup and the start of the notification process stay with the old one.
+
+It adds an action that goes to the assistant (and opens one in a new tab, in a new workspace if none is open, when none is running or starting), a popup with the progress table (`q` closes it) and the start of the notification process with herdr. Lines for `~/.config/herdr/config.toml`, yours to add; pick other keys if these are taken, then run `herdr server reload-config`.
 
 ```toml
 [[keys.command]]
@@ -45,9 +47,9 @@ agent_panel_sort = "priority"
 rows = [["state_icon", "machine", "workspace", "tab"], ["$task", "$stage"], ["agent"]]
 ```
 
-Where `[ui]` or `[ui.sidebar.agents]` is already in the file, add the lines to it instead of repeating the header.
+A header that is already in the file, such as `[ui]` or `[ui.sidebar.agents]`, is not repeated: add the lines under it, and change a value that is already set there.
 
-herdr's own system notifications cannot be clicked and double the plugin's. Switching them off is your choice, and worth making only after a click on one of the plugin's notifications has opened its session:
+herdr's own system notifications cannot be clicked and double the plugin's. Switching them off is your choice, and worth making only after a click on one of the plugin's notifications has opened its session. Where `[ui.toast]` is already in the file, change its `delivery` value instead of adding the block, and note the old value: removal puts it back.
 
 ```toml
 [ui.toast]
@@ -85,9 +87,11 @@ Before typing into a pane the plugin reads its input field twice, 300 ms apart, 
 
 ```bash
 claude plugins uninstall asystent@phejno-plugins
-herdr plugin uninstall phejno.asystent   # and the lines you added to config.toml
+herdr plugin uninstall phejno.asystent
 rm -rf ~/.local/state/asystent
 ```
+
+In `~/.config/herdr/config.toml` take out the lines you added. If you switched herdr's notifications off, set `delivery` in `[ui.toast]` back to the value you noted (take the line out if there was none), or you are left with no notifications. Then run `herdr server reload-config`.
 
 Close the assistant's session first, and end the notification process if one is still running (`pgrep -af "asystent.py notifier"`). Workers that were given assignments can no longer report afterwards.
 
