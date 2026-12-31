@@ -90,3 +90,9 @@ Task 8: Ruling: when the assistant's pane shows another session of the same proc
 Task 8: Ruling: dropping an approval message withdraws the approval itself — otherwise a later brief would relay it — cost: the owner gives it again if that was a mistake.
 
 Lens yield: security 4 Critical/Important, 13 Minor
+
+## 2026-12-31 wave 5
+Tasks done: 9
+Timing: Task 9 0.6s, checks 68.7s
+Task 9: Ruling: new command `withdraw <aid>` for taking an approval back in every state — three cases in the text were too easy to get wrong — small change in commands.py and store.py, reviewed with this task.
+Task 9: Ruling: when a session does not accept the relayed approval, the owner types it there; the assistant never repeats or rewords it (R6a).

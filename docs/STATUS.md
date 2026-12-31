@@ -2,7 +2,7 @@
 # Project status
 
 ## In progress
-- 2026-12-30-asystent (in progress, waves 4/8, next wave 5): /home/przemyslaw-hejno/Developement/phejno-plugins/docs/initiatives/2026-12-30-asystent
+- 2026-12-30-asystent (in progress, waves 5/8, next wave 6): /home/przemyslaw-hejno/Developement/phejno-plugins/docs/initiatives/2026-12-30-asystent
 
 ## Proposed
 - 2026-11-12-lead-prior-art (proposed): /home/przemyslaw-hejno/Developement/phejno-plugins/docs/initiatives/2026-11-12-lead-prior-art
@@ -19,7 +19,7 @@
 - Generated: unknown
 - Pending: 0
 - symbols.md: missing
-- Proposed: none for 80 code files — propose /codemap (claude-codemap plugin)
+- Proposed: none for 85 code files — propose /codemap (claude-codemap plugin)
 
 ## Backlog
 - B1 Interactive dry run: `/tech-lead:run` on a sample spec with a UI in a new session, up to the gate (mockup, plan review, `ledger.py show`) — from 2026-11-11-tech-lead — 2026-11-12
