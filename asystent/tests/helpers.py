@@ -81,9 +81,10 @@ def finish(result=None, error=None, text=""):
 
 with open(root / "lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    # after the read: a test that sees the call logged may change the state for the next one
     with open(root / "calls.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps(args) + "\n")
-    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     for reply in reversed(state["replies"]):
         if args[: len(reply["prefix"])] == reply["prefix"]:
             finish(reply["result"], reply["error"], reply["text"])

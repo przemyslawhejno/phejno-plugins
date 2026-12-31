@@ -6,16 +6,18 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import SCRIPTS, FakeHerdr
+import helpers
+from helpers import SCRIPTS, HerdrCase
 
+import herdr_api
 import notifier
 import role
+from herdr_api import HerdrError
 
 # No standard service directories, so nothing installed here can be started by the tests.
 BUS = """<busconfig>
@@ -32,6 +34,7 @@ DESKTOP = str(Path(__file__).resolve().parent / "fake_desktop.py")
 TOKEN = "gnome-shell/Herdr/4711-3-host_TIME1234567"
 CLICK = [["ActivationToken", 7, TOKEN], ["ActionInvoked", 7, "default"]]
 CLOSED = [["NotificationClosed", 7, 2]]
+SETTLED = 2 * notifier.SETTLE
 
 
 def missing_for_dbus_tests():
@@ -46,10 +49,7 @@ def missing_for_dbus_tests():
 
 
 def agent(pane_id, status="idle", session="s1", **fields):
-    found = {"agent": "claude", "pane_id": pane_id, "agent_status": status, **fields}
-    if session:
-        found["agent_session"] = {"value": session}
-    return found
+    return helpers.agent(pane_id, session, status, **fields)
 
 
 def alive(pid):
@@ -60,20 +60,15 @@ def alive(pid):
     return True
 
 
-class Case(unittest.TestCase):
+class NotifierCase(HerdrCase):
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
+        self.root = self.temp_dir()
         # Never the real session bus: a test that needs one starts its own.
-        patcher = mock.patch.dict(os.environ, {
+        self.patch(mock.patch.dict(os.environ, {
             **self.herdr.env, "ASYSTENT_HOME": str(self.root / "state"),
             "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.root}/no-bus",
-        })
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        }))
 
     def lines(self, name):
         path = self.root / name
@@ -83,7 +78,8 @@ class Case(unittest.TestCase):
                 if line.endswith("\n")]
 
     def until(self, condition):
-        deadline = time.monotonic() + 5
+        # only a failing test waits this long, so it leaves a loaded machine room
+        deadline = time.monotonic() + 20
         while not condition():
             if time.monotonic() > deadline:
                 self.fail("timed out")
@@ -91,7 +87,7 @@ class Case(unittest.TestCase):
 
 
 @unittest.skipIf(missing_for_dbus_tests(), missing_for_dbus_tests())
-class ChildTest(Case):
+class ChildTest(NotifierCase):
     def desktop(self, ptyxis=True):
         (self.root / "bus.conf").write_text(BUS.format(root=self.root))
         (self.root / "services").mkdir()
@@ -161,18 +157,18 @@ class ChildTest(Case):
 
     def test_each_session_keeps_its_own_notification(self):
         self.desktop()
-        first = self.show(session="s1")
-        second = self.show(session="s2")
-        time.sleep(0.3)
-        self.assertTrue(alive(first) and alive(second))
+        found = agent("w1:p1"), agent("w1:p2", session="s2")
+        first = self.show(*found, session="s1")
+        second = self.show(*found, session="s2")
+        self.signal(CLICK, [["ActionInvoked", 8, "default"]])
+        self.until(lambda: not alive(first) and not alive(second))
+        self.assertEqual(sorted(self.focused()), ["w1:p1", "w1:p2"])
         self.assertEqual(self.closed_by_a_child(), [])
 
     def test_a_notification_in_its_own_slot_stays_and_still_opens_the_session(self):
         self.desktop()
         notice = self.show(agent("w1:p1"), slot="waiter s1")
         turn = self.show(agent("w1:p1"))
-        time.sleep(0.3)
-        self.assertTrue(alive(notice) and alive(turn))
         self.signal(CLICK, [["ActionInvoked", 8, "default"]])  # 7 is the notice, 8 the turn's
         self.until(lambda: not alive(notice) and not alive(turn))
         self.assertEqual(self.focused(), ["w1:p1", "w1:p1"])
@@ -236,10 +232,126 @@ class ChildTest(Case):
     def test_ends_when_nothing_happens_for_its_lifetime(self):
         self.desktop()
         short = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import notify_child; "
-                 "notify_child.LIFETIME = 1; notify_child.main(sys.argv[1:])")
+                 "notify_child.LIFETIME = 0; notify_child.main(sys.argv[1:])")
         done = subprocess.run([notifier.SYSTEM_PYTHON, "-c", short, SCRIPTS, "s1", "t", "b"],
-                              timeout=5)
+                              timeout=20)
         self.assertEqual(done.returncode, 0)
+
+
+class Stop(Exception):
+    """The script of a test has run out."""
+
+
+class WatchTest(NotifierCase):
+    """`notifier.run` in this process: herdr's states, its events and the time are the test's."""
+
+    def setUp(self):
+        super().setUp()
+        self.now, self.listed, self.shown, self.subscribed = 0.0, [], [], []
+        self.script, self.refusals = [], 0
+        clock = mock.Mock(monotonic=lambda: self.now, sleep=self.pass_time)
+        for patcher in (
+            mock.patch.object(herdr_api, "agents", lambda: list(self.listed)),
+            mock.patch.object(notifier, "Events", self.subscribe),
+            mock.patch.object(notifier, "time", clock),
+            mock.patch.object(notifier, "can_run", lambda: True),
+            mock.patch.object(notifier, "show", self.show),
+        ):
+            self.patch(patcher)
+
+    def pass_time(self, seconds):
+        self.now += seconds
+
+    def show(self, title, body, session):
+        if title == "boom":
+            raise OSError("cannot fork")
+        self.shown.append((title, body))
+
+    def subscribe(self, pane_ids):
+        if self.refusals:
+            self.refusals -= 1
+            raise HerdrError("server_unavailable")
+        self.subscribed.append(set(pane_ids))
+        return mock.Mock(next=self.next_event)
+
+    def next_event(self, timeout):
+        """The next step of the script: agents to be listed, seconds that pass, or a call."""
+        if not self.script:
+            raise Stop
+        step = self.script.pop(0)
+        if callable(step):
+            step()
+        elif isinstance(step, list):
+            self.listed = step
+        else:
+            self.pass_time(min(step, timeout))
+            if step > timeout:
+                self.script.insert(0, step - timeout)
+
+    def watch(self, found, *steps):
+        """What was shown once herdr listed `found` and then everything in `steps` happened."""
+        self.listed, self.script = list(found), list(steps)
+        with self.assertRaises(Stop):
+            notifier.run()
+        return self.shown
+
+    def test_blocked_and_done_are_shown_with_the_name_or_terminal_title(self):
+        shown = self.watch(
+            [agent("w1:p1", "working"), agent("w1:p2", "working", session="s2"),
+             agent("w1:p3", "working", session="s3", agent="codex"),
+             agent("w1:p4", "working", session="s4")],
+            [agent("w1:p1", "blocked", name="Faktury"),
+             agent("w1:p2", "done", session="s2", terminal_title_stripped="Testy"),
+             agent("w1:p3", "done", session="s3", agent="codex"),
+             agent("w1:p4", "idle", session="s4")], SETTLED)
+        self.assertEqual(shown, [("Faktury", "Czeka na Ciebie"), ("Testy", "Skończyła turę")])
+
+    def test_state_present_at_start_is_not_shown_and_a_state_is_shown_once(self):
+        waiting = agent("w1:p1", "blocked")
+        done = agent("w1:p2", "done", session="s2", name="b")
+        shown = self.watch(
+            [waiting, agent("w1:p2", "working", session="s2")],
+            [waiting, done], SETTLED, [waiting, done], SETTLED,
+            # the pane moved, the session and its state are the same
+            [waiting, {**done, "pane_id": "w2:p1"}], SETTLED,
+            # missing from a read, as while herdr restores its sessions
+            [], SETTLED, [waiting, done], SETTLED)
+        self.assertEqual(shown, [("b", "Skończyła turę")])
+
+    def test_session_missing_before_it_was_shown_is_shown_on_return(self):
+        blocked = [agent("w1:p1", "blocked", name="a")]
+        shown = self.watch([agent("w1:p1", "working", name="a")], blocked, [], blocked, SETTLED)
+        self.assertEqual(shown, [("a", "Czeka na Ciebie")])
+
+    def test_a_pane_id_used_again_is_subscribed_again(self):
+        first, second = agent("w1:p1"), agent("w1:p2", session="s2")
+        self.watch([first, second], [first], [first, second])
+        self.assertEqual(self.subscribed, [{"w1:p1", "w1:p2"}] * 2)
+
+    def test_a_notification_that_cannot_be_started_does_not_end_the_notifier(self):
+        boom = agent("w1:p1", "done", name="boom")
+        other = agent("w1:p2", "working", session="s2", name="a")
+        shown = self.watch(
+            [agent("w1:p1", "working", name="boom"), other], [boom, other], SETTLED,
+            [boom, {**other, "agent_status": "done"}], SETTLED)
+        self.assertEqual(shown, [("a", "Skończyła turę")])
+
+    def test_status_that_does_not_last_is_not_shown(self):
+        working = [agent("w1:p1", "working", name="a")]
+        shown = self.watch(working, [agent("w1:p1", "blocked", name="a")], notifier.SETTLE / 2,
+                           working, SETTLED)
+        self.assertEqual(shown, [])
+
+    def test_reconnects_after_a_herdr_restart_and_compares_the_state(self):
+        def restart():
+            self.listed = [agent("w1:p1", "done", name="a"), waiting]
+            self.refusals = 2
+            raise HerdrError("events_closed")
+
+        waiting = agent("w1:p2", "blocked", session="s2")
+        shown = self.watch([agent("w1:p1", "working", name="a"), waiting], restart, SETTLED)
+        self.assertEqual(shown, [("a", "Skończyła turę")])
+        self.assertEqual((len(self.subscribed), self.refusals), (2, 0))
 
 
 RUN = """
@@ -247,23 +359,22 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import json
 import notifier
-import role
 
 
 def show(*args):
-    if args[0] == "boom":
-        raise OSError("cannot fork")
     with open(sys.argv[2], "a", encoding="utf-8") as out:
         out.write(json.dumps(args) + "\\n")
 
 
 notifier.show, notifier.SYSTEM_PYTHON = show, sys.argv[3]
-notifier.SETTLE, notifier.RETRY = 0.3, 0.1
+notifier.SETTLE = 0.1
 sys.exit(notifier.run())
 """
 
 
-class RunTest(Case):
+class RunTest(NotifierCase):
+    """The notifier as a process of its own, on the real socket client."""
+
     def command(self, python=None):
         # `true` passes the start check for gi, which these tests do not need.
         return [sys.executable, "-c", RUN, SCRIPTS, str(self.root / "shown.jsonl"),
@@ -279,108 +390,19 @@ class RunTest(Case):
                                    text=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
-        self.compared(2)
+        # one read to subscribe, one that is the state at the start
+        self.until(lambda: len(self.calls("agent", "list")) >= 2)
         return process
-
-    def reads(self):
-        return sum(call[:2] == ["agent", "list"] for call in self.herdr.calls())
-
-    def compared(self, count):
-        self.until(lambda: self.reads() >= count)
-
-    def change(self, *found, pane="w1:p1", event="pane.agent_status_changed"):
-        """New state plus the event for it; returns once the notifier has read it."""
-        before = self.reads()
-        self.herdr.set_agents(list(found))
-        self.herdr.push_event({"event": event, "data": {"pane_id": pane}})
-        self.compared(before + 1)
-
-    def settle(self):
-        time.sleep(0.6)
-
-    def test_blocked_and_done_are_shown_with_the_name_or_terminal_title(self):
-        self.start(agent("w1:p1", "working"), agent("w1:p2", "working", session="s2"),
-                   agent("w1:p3", "working", session="s3", agent="codex"),
-                   agent("w1:p4", "working", session="s4"))
-        self.change(agent("w1:p1", "blocked", name="Faktury"),
-                    agent("w1:p2", "done", session="s2", terminal_title_stripped="Testy"),
-                    agent("w1:p3", "done", session="s3", agent="codex"),
-                    agent("w1:p4", "idle", session="s4"))
-        self.until(lambda: len(self.shown()) == 2)
-        self.settle()
-        self.assertEqual(sorted(self.shown()), [
-            ("Faktury", "Czeka na Ciebie"), ("Testy", "Skończyła turę")])
-
-    def test_state_present_at_start_is_not_shown_and_a_state_is_shown_once(self):
-        self.start(agent("w1:p1", "blocked"), agent("w1:p2", "working", session="s2"))
-        done = agent("w1:p2", "done", session="s2", name="b")
-        self.change(agent("w1:p1", "blocked"), done)
-        self.until(self.shown)
-        self.change(agent("w1:p1", "blocked"), done)
-        # the pane moved, the session and its state are the same
-        self.change(agent("w1:p1", "blocked"), {**done, "pane_id": "w2:p1"},
-                    pane="w2:p1", event="pane.moved")
-        self.settle()  # the moved pane has its own subscription by now
-        # missing from a read, as while herdr restores its sessions
-        self.change()
-        self.change(agent("w1:p1", "blocked"), done)
-        self.settle()
-        self.assertEqual(self.shown(), [("b", "Skończyła turę")])
-
-    def test_session_missing_before_it_was_shown_is_shown_on_return(self):
-        self.start(agent("w1:p1", "working", name="a"))
-        self.change(agent("w1:p1", "blocked", name="a"))
-        self.change()
-        self.change(agent("w1:p1", "blocked", name="a"))
-        self.until(self.shown)
-
-    def test_a_pane_id_used_again_is_subscribed_again(self):
-        first, second = agent("w1:p1"), agent("w1:p2", session="s2")
-        self.start(first, second)
-        self.change(first, pane="w1:p2", event="pane.closed")
-        self.change(first, second, pane="w1:p2", event="pane.agent_detected")
-        self.until(lambda: len(self.herdr.subscriptions) == 2)
-        self.assertIn({"type": "pane.agent_status_changed", "pane_id": "w1:p2"},
-                      self.herdr.subscriptions[-1])
-
-    def test_a_notification_that_cannot_be_started_does_not_end_the_notifier(self):
-        process = self.start(agent("w1:p1", "working", name="boom"),
-                             agent("w1:p2", "working", session="s2", name="a"))
-        boom = agent("w1:p1", "done", name="boom")
-        self.change(boom, agent("w1:p2", "working", session="s2", name="a"))
-        self.settle()
-        self.change(boom, agent("w1:p2", "done", session="s2", name="a"))
-        self.until(self.shown)
-        self.assertIsNone(process.poll())
-
-    def test_status_that_does_not_last_is_not_shown(self):
-        self.start(agent("w1:p1", "working", name="a"))
-        self.change(agent("w1:p1", "blocked", name="a"))
-        self.change(agent("w1:p1", "working", name="a"))
-        self.settle()
-        self.assertEqual(self.shown(), [])
 
     def test_new_pane_is_subscribed(self):
         self.start(agent("w1:p1"))
-        self.change(agent("w1:p1"), agent("w1:p2", "blocked", session="s2", name="new"),
-                    pane="w1:p2", event="pane.agent_detected")
-        self.until(self.shown)
+        self.herdr.set_agents(
+            [agent("w1:p1"), agent("w1:p2", "blocked", session="s2", name="new")])
+        self.herdr.push_event({"event": "pane.agent_detected", "data": {"pane_id": "w1:p2"}})
+        self.until(lambda: self.shown() and len(self.herdr.subscriptions) == 2)
         self.assertIn({"type": "pane.agent_status_changed", "pane_id": "w1:p2"},
                       self.herdr.subscriptions[-1])
         self.assertEqual(self.shown(), [("new", "Czeka na Ciebie")])
-
-    def test_reconnects_after_a_herdr_restart_and_compares_the_state(self):
-        self.start(agent("w1:p1", "working", name="a"),
-                   agent("w1:p2", "blocked", session="s2"))
-        self.herdr.subscribe_error = "server_unavailable"
-        self.herdr.set_agents([agent("w1:p1", "done", name="a"),
-                               agent("w1:p2", "blocked", session="s2")])
-        self.herdr.close_events()
-        self.until(lambda: len(self.herdr.subscriptions) >= 3)
-        self.herdr.subscribe_error = None
-        self.until(self.shown)
-        self.settle()
-        self.assertEqual(self.shown(), [("a", "Skończyła turę")])
 
     def test_only_one_runs(self):
         self.assertFalse(notifier.running())
@@ -389,7 +411,7 @@ class RunTest(Case):
         record = json.loads((self.root / "state" / "notifier.lock").read_text(encoding="utf-8"))
         self.assertEqual(record, {"pid": first.pid, "start": role.started(first.pid),
                                   "script": str(Path(SCRIPTS) / "asystent.py"), "version": "0.1.0"})
-        second = subprocess.run(self.command(), capture_output=True, timeout=5)
+        second = subprocess.run(self.command(), capture_output=True, timeout=20)
         self.assertEqual(second.returncode, 0)
         self.assertIsNone(first.poll())
         first.kill()
@@ -400,7 +422,7 @@ class RunTest(Case):
         for python in (str(self.root / "no-python"), shutil.which("false")):
             with self.subTest(python=python):
                 done = subprocess.run(self.command(python), capture_output=True,
-                                      encoding="utf-8", timeout=5)
+                                      encoding="utf-8", timeout=20)
                 self.assertEqual(done.returncode, 1)
                 self.assertEqual(done.stderr, f"error: {python} with gi (python3-gi) not found\n")
 
@@ -410,7 +432,7 @@ HOLD = ("import fcntl, sys, time; lock = open(sys.argv[2], 'a'); "
         "fcntl.flock(lock, fcntl.LOCK_EX); print(flush=True); time.sleep(30)")
 
 
-class ReplaceTest(Case):
+class ReplaceTest(NotifierCase):
     def setUp(self):
         super().setUp()
         (self.root / "state").mkdir()
