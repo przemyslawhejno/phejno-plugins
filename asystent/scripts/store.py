@@ -374,17 +374,18 @@ def overtaken(message: dict, messages: list[dict]) -> bool:
         for m in messages)
 
 
-def _without_brief(assignment: dict, n: int) -> list[dict]:
-    """Settles the approval messages around brief `n`, just taken back.
+def _without_brief(assignment: dict) -> list[dict]:
+    """Settles the approval messages around a brief just taken back.
 
-    With another brief left, those it overtook wait again. With none, no approval is typed on
+    With another brief left, those no brief overtakes any more wait again. With none, no approval is typed on
     its own: the next brief carries it. Returns the messages dropped for that.
     """
     messages = assignment["messages"]
     approvals = [m for m in messages if m["kind"] == "approval"]
     if any(m["kind"] == "brief" and m["state"] != "dropped" for m in messages):
         for message in approvals:
-            if message.get("overtaken") == n and message["approval"] in in_force(assignment) \
+            if message["state"] == "dropped" and "overtaken" in message \
+                    and message["approval"] in in_force(assignment) \
                     and not overtaken(message, messages):
                 message["state"] = "queued"
         return []
@@ -406,7 +407,7 @@ def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
             if message["n"] == n and message["state"] == "queued":
                 message["state"] = "dropped"
                 if message["kind"] == "brief":
-                    return message, _without_brief(assignment, n), []
+                    return message, _without_brief(assignment), []
                 if message["kind"] != "approval":
                     return message, [], []
                 relayed = message["approval"]

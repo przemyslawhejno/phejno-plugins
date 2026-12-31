@@ -525,6 +525,30 @@ class CommandTest(Case):
         self.ok("brief", "A1", "--file", self.file("b.md"))
         self.assertEqual(self.states()[2:], [("approval", "dropped"), ("brief", "queued")])
 
+    def overtaken_by_two_briefs(self):
+        """Brief 1 typed, approval 2 queued behind it, then briefs 3 and 4."""
+        self.worker(adopted=True)
+        self.herdr.set_screen("w1:p1", DRAFT)
+        self.briefed()
+        self.approve("wydawaj")
+        for _ in range(2):
+            self.ok("brief", "A1", "--file", self.file("b.md"))
+
+    def test_the_approval_waits_again_once_no_newer_brief_is_left(self):
+        self.overtaken_by_two_briefs()
+        self.assertNotIn("Waits again", self.ok("drop", "A1", "3"))
+        self.assertEqual(self.states()[1], ("approval", "dropped"))
+        out = self.ok("drop", "A1", "4")
+        self.assertIn("Waits again, to be typed: message A1/2 (approval).", out)
+        self.assertEqual(self.states()[1], ("approval", "queued"))
+
+    def test_a_withdrawn_approval_is_not_restored(self):
+        self.overtaken_by_two_briefs()
+        store.withdraw("A1")
+        store.update(lambda reg: reg["assignments"]["A1"]["messages"][3].update(state="queued"))
+        self.ok("drop", "A1", "4")
+        self.assertEqual(self.states()[1], ("approval", "dropped"))
+
     def test_withdrawing_while_both_are_queued_drops_both(self):
         self.worker(adopted=True)
         self.herdr.set_screen("w1:p1", DRAFT)

@@ -254,6 +254,7 @@ def _named(aid: str, found: list[dict]) -> str:
 
 def drop(args) -> None:
     name = f"message {args.aid}/{args.n}"
+    gone = {m["n"] for m in store.messages(args.aid) if m["state"] == "dropped"}
     try:
         message, dropped, typed = store.drop_message(args.aid, args.n)
     except store.StoreError:
@@ -273,6 +274,10 @@ def drop(args) -> None:
         if dropped:
             print(f"Dropped with it, with no brief left to follow: {_named(args.aid, dropped)}; "
                   "the next brief carries the approval.")
+        restored = [m for m in store.messages(args.aid)
+                    if m["n"] in gone and m["state"] == "queued"]
+        if restored:
+            print(f"Waits again, to be typed: {_named(args.aid, restored)}.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")

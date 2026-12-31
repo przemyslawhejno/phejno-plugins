@@ -413,6 +413,19 @@ class FlushTest(DeliverCase):
                 self.assertEqual([m["state"] for m in store.messages(aid)], ["dropped", "queued"])
                 self.assertEqual(len(self.typed()), before)
 
+    def test_an_approval_a_delivery_put_back_as_overtaken_waits_again_without_that_brief(self):
+        aid = store.new_assignment("eksport", "/repo", "zrób")
+        store.approve(aid, "tak", "to")
+        store.add_message(aid, "brief", "x")
+        store.set_message(aid, 1, state="sent")
+        store.add_message(aid, "approval", "x")
+        store.set_message(aid, 2, state="sending")
+        store.add_message(aid, "brief", "y")
+        deliver._move(aid, 2, "sending", state="queued")
+        self.assertEqual(store.messages(aid)[1]["state"], "dropped")
+        store.drop_message(aid, 3)
+        self.assertEqual(store.messages(aid)[1]["state"], "queued")
+
     def test_an_approval_withdrawn_after_the_claim_is_never_typed(self):
         read = herdr_api.screen
 
