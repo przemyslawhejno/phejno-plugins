@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -86,28 +87,60 @@ class NotifierCase(HerdrCase):
             time.sleep(0.01)
 
 
-@unittest.skipIf(missing_for_dbus_tests(), missing_for_dbus_tests())
-class ChildTest(NotifierCase):
-    def desktop(self, ptyxis=True):
+class Desktop:
+    """A private bus with `fake_desktop.py` on it, logging to a folder of its own."""
+
+    def __init__(self, ptyxis=True):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
         (self.root / "bus.conf").write_text(BUS.format(root=self.root))
         (self.root / "services").mkdir()
         (self.root / "services" / "org.gnome.Ptyxis.service").write_text(
             "[D-BUS Service]\nName=org.gnome.Ptyxis\n"
             f"Exec={shutil.which('touch')} {self.root}/ptyxis-started\n")
+        self.processes = []
         self.bus = self.process(["dbus-daemon", f"--config-file={self.root}/bus.conf",
                                  "--nofork", "--print-address"])
-        os.environ["DBUS_SESSION_BUS_ADDRESS"] = self.bus.stdout.readline().strip()
-        server = self.process([notifier.SYSTEM_PYTHON, "-W", "ignore::DeprecationWarning",
-                               DESKTOP, str(self.root),
-                               "ptyxis" if ptyxis else "none"])
-        self.assertEqual(server.stdout.readline(), "ready\n")
+        self.address = self.bus.stdout.readline().strip()
+        self.server = self.process(
+            [notifier.SYSTEM_PYTHON, "-W", "ignore::DeprecationWarning", DESKTOP,
+             str(self.root), "ptyxis" if ptyxis else "none"],
+            env={**os.environ, "DBUS_SESSION_BUS_ADDRESS": self.address})
 
-    def process(self, args):
+    def process(self, args, **options):
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   text=True)
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
+                                   text=True, **options)
+        self.processes.append(process)
         return process
+
+    def close(self):
+        for process in reversed(self.processes):
+            process.kill()
+            process.communicate()
+        self.tmp.cleanup()
+
+
+@unittest.skipIf(missing_for_dbus_tests(), missing_for_dbus_tests())
+class ChildTest(NotifierCase):
+    # started by the test before, so that its start-up is not waited for
+    spare: Desktop | None = None
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.spare:
+            cls.spare.close()
+            cls.spare = None
+
+    def desktop(self, ptyxis=True):
+        """A desktop of this test's own; its logs are what `lines` reads from here on."""
+        if ptyxis:
+            found, ChildTest.spare = ChildTest.spare or Desktop(), Desktop()
+        else:
+            found = Desktop(ptyxis=False)
+        self.addCleanup(found.close)
+        self.assertEqual(found.server.stdout.readline(), "ready\n")
+        self.root, self.bus = found.root, found.bus
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = found.address
 
     def show(self, *found, session="s1", title="t", body="b", **options):
         """Returns the pid of the child once its notification is up."""
