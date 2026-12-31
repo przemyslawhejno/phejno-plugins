@@ -163,7 +163,11 @@ def approve(args) -> None:
 
 def brief(args) -> None:
     _assignment(args.aid)
-    message = store.add_message(args.aid, "brief", _text(args))
+    text = _text(args)
+    if "<aid>" in text or "<state>" in text:
+        raise role.Refused("the brief still has `<aid>` or `<state>`: fill in every one, also "
+                           "in the report commands")
+    message = store.add_message(args.aid, "brief", text)
     print(f"Wrote {message['path']}")
     for found in store.messages(args.aid):
         if found.get("overtaken") == message["n"]:
@@ -179,6 +183,10 @@ def open_(args) -> None:
           f"(status {opened['status']}).")
     if opened["status"] == "blocked":
         print("It waits at a prompt only the owner can answer, in that tab.")
+    if opened["dropped"]:
+        print("Dropped, queued before the brief and never typed: "
+              f"{view.named(args.aid, opened['dropped'])}; `send` again what still holds.")
+        _say_reopened(args.aid, opened["dropped"])
     _deliver(args.aid, max(m["n"] for m in store.messages(args.aid) if m["kind"] == "brief"))
 
 
@@ -212,9 +220,7 @@ def send(args) -> None:
         store.note(args.aid, "decision", f"question #{args.answers} closed without a message")
         print(f"Question #{args.answers} of {args.aid} closed; nothing was typed.")
         return
-    message = store.add_message(args.aid, "message", text)
-    if args.answers is not None:
-        store.answer_question(args.aid, args.answers)
+    message = store.add_message(args.aid, "message", text, answers=args.answers)
     _deliver(args.aid, message["n"])
     if args.answers is None:
         for question in store.open_questions(args.aid):
@@ -248,8 +254,9 @@ def _numbers(seqs: list[int]) -> str:
     return ", ".join(f"#{seq}" for seq in seqs)
 
 
-def _named(aid: str, found: list[dict]) -> str:
-    return ", ".join(f"message {aid}/{m['n']} ({m['kind']})" for m in found)
+def _say_reopened(aid: str, dropped: list[dict]) -> None:
+    for line in view.reopened(aid, dropped):
+        print(f"{line}.")
 
 
 def drop(args) -> None:
@@ -268,23 +275,24 @@ def drop(args) -> None:
         raise role.Refused(f"too late: {name} is {found['state']}, so it cannot be taken back; "
                            f"send a correction{kept}") from None
     print(f"{name} dropped; it will not be typed.")
+    _say_reopened(args.aid, [message])
     if message["kind"] == "brief":
         print("The approval it carried stays recorded and in force; "
               f"`withdraw {args.aid}` withdraws it.")
         if dropped:
-            print(f"Dropped with it, with no brief left to follow: {_named(args.aid, dropped)}; "
-                  "the next brief carries the approval.")
+            print("Dropped with it, with no brief left to follow: "
+                  f"{view.named(args.aid, dropped)}; the next brief carries the approval.")
         restored = [m for m in store.messages(args.aid)
                     if m["n"] in gone and m["state"] == "queued"]
         if restored:
-            print(f"Waits again, to be typed: {_named(args.aid, restored)}.")
+            print(f"Waits again, to be typed: {view.named(args.aid, restored)}.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")
     if dropped:
-        print(f"Dropped with it, carrying the same approval: {_named(args.aid, dropped)}.")
+        print(f"Dropped with it, carrying the same approval: {view.named(args.aid, dropped)}.")
     if typed:
-        print(f"It is typed or being typed in {_named(args.aid, typed)}: "
+        print(f"It is typed or being typed in {view.named(args.aid, typed)}: "
               "tell the session it no longer holds.")
     if not store.in_force(_assignment(args.aid)):
         print(f"{args.aid} has no approval in force now.")
@@ -295,9 +303,11 @@ def withdraw(args) -> None:
     dropped, typed = store.withdraw(args.aid)
     print(f"{args.aid} has no approval in force now.")
     if dropped:
-        print(f"Dropped every waiting message that orders work, never typed: {_named(args.aid, dropped)}.")
+        print("Dropped every waiting message that orders work, never typed: "
+              f"{view.named(args.aid, dropped)}.")
+        _say_reopened(args.aid, dropped)
     if typed:
-        print(f"Typed or being typed: {_named(args.aid, typed)}. `send` the session: stop, "
+        print(f"Typed or being typed: {view.named(args.aid, typed)}. `send` the session: stop, "
               "change nothing more, then report `failed` with what is left behind.")
     else:
         print("Nothing carrying an approval was typed.")
@@ -313,7 +323,7 @@ def close(args) -> None:
             pass  # the pane is often gone by now
     print(f"{args.aid} closed.")
     if dropped:
-        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
+        print(f"Dropped, never typed: {view.named(args.aid, dropped)}.")
 
 
 def dialog(args) -> None:

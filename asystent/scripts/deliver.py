@@ -127,10 +127,12 @@ def flush_all(before_each=lambda: None) -> dict[str, str]:
             results[aid] = flush(aid)
         except Exception as error:  # one broken delivery must not stop the others
             results[aid] = "held:unknown"
+            n = message["n"]
+            state = next(m["state"] for m in store.messages(aid) if m["n"] == n)
             store.add_event(
                 aid, "undelivered",
-                f"message {message['n']} ({message['kind']}) could not be delivered: "
-                f"{type(error).__name__}: {error}", key=f"undelivered:{aid}:{message['n']}")
+                f"message {n} ({message['kind']}) could not be delivered: "
+                f"{type(error).__name__}: {error}", key=f"undelivered:{aid}:{n}:{state}")
     return results
 
 
@@ -287,7 +289,7 @@ def _move(aid: str, n: int, was: str, **fields) -> bool:
                             m["n"] for m in reg["assignments"][aid]["messages"]
                             if m["kind"] == "brief" and m["state"] != "dropped"))
                     elif _withdrawn(message):
-                        message["state"] = "dropped"
+                        store.mark_dropped(reg["assignments"][aid], message)
                 return True
         return False
 

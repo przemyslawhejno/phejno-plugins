@@ -544,6 +544,64 @@ class CommandTest(Case):
         self.assertEqual(self.states(), [("brief", "dropped"), ("approval", "dropped")])
         self.assertEqual(self.calls("agent", "prompt"), [])
 
+    def test_a_reopened_session_gets_the_brief_and_nothing_left_from_before(self):
+        self.ok("new", "--title", "eksport", "--project", self.project, "--words", "zrób")
+        self.ok("approve", "A1", "--words", "tak", "--covers", "eksport")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.herdr.set_screen("w9:p1", EMPTY)
+        self.assertIn("message A1/1 typed",
+                      self.ok("open", "A1", "--name", "csv", "--workspace", "atlas"))
+        store.add_event("A1", "question", "który?")
+        self.herdr.set_agents([ME])  # the session is gone
+        store.add_message("A1", "adoption", "zasady")
+        self.assertIn("held: gone", self.ok("send", "A1", "--text", "rób dalej"))
+        self.ok("send", "A1", "--text", "średnik", "--answers", "1")
+        self.ok("brief", "A1", "--file", self.file("b.md"))
+        self.herdr.set_screen("w9:p2", EMPTY)
+        before = len(self.calls("agent", "prompt"))
+        out = self.ok("open", "A1", "--name", "csv", "--workspace", "atlas")
+        self.assertIn("Dropped, queued before the brief and never typed: message A1/2 (adoption), "
+                      "message A1/3 (message), message A1/4 (message); `send` again what still "
+                      "holds.", out)
+        self.assertIn("question #1 of A1 is open again", out)
+        self.assertEqual(deliver.flush("A1"), "nothing")
+        [typed] = self.calls("agent", "prompt")[before:]
+        self.assertEqual(typed[2], "w9:p2")
+        self.assertIn("[asystent A1/5] Read ", typed[3])
+        self.assertEqual([q["seq"] for q in store.open_questions("A1")], [1])
+
+    def test_a_start_that_fails_still_names_what_it_dropped(self):
+        aid = self.approved()
+        store.add_message(aid, "message", "x")
+        self.ok("brief", aid, "--file", self.file("b.md"))
+        self.herdr.respond("agent", "start", error="agent_start_failed")
+        self.fails("open", aid, "--name", "csv", "--workspace", "atlas",
+                   says="dropped from before the brief: message A1/1 (message)")
+        self.assertEqual(self.states(), [("message", "dropped"), ("brief", "queued")])
+
+    def test_a_dropped_answer_leaves_its_question_open(self):
+        self.worker()
+        self.herdr.set_screen("w1:p1", DRAFT)
+        store.approve("A1", "tak", "to")
+        takes_back = {"drop": lambda n: self.ok("drop", "A1", str(n)),
+                      "withdraw": lambda n: self.ok("withdraw", "A1")}
+        for way, take_back in takes_back.items():
+            with self.subTest(way):
+                seq = store.add_event("A1", "question", "który?")
+                self.ok("send", "A1", "--text", "ten", "--answers", str(seq))
+                self.assertNotIn(seq, [q["seq"] for q in store.open_questions("A1")])
+                out = take_back(store.messages("A1")[-1]["n"])
+                self.assertIn(f"question #{seq} of A1 is open again", out)
+                self.assertIn(seq, [q["seq"] for q in store.open_questions("A1")])
+
+    def test_withdraw_names_what_was_caught_while_being_typed(self):
+        self.worker(state="draft")
+        store.add_message("A1", "message", "rób")
+        store.set_message("A1", 1, state="sending", typed_at=T0)
+        out = self.ok("withdraw", "A1")
+        self.assertIn("Typed or being typed: message A1/1 (message). `send` the session: stop", out)
+        self.assertNotIn("Nothing", out)
+
     def test_close_names_the_messages_it_drops(self):
         self.worker()
         store.approve("A1", "tak", "to")
@@ -568,7 +626,7 @@ class CommandTest(Case):
 
         def opened(*args):
             store.set_message(aid, 1, state="sent")
-            return {"pane_id": "w9:p1", "status": "idle"}
+            return {"pane_id": "w9:p1", "status": "idle", "dropped": []}
 
         with mock.patch.object(sessions, "open_session", opened):
             out = self.ok("open", aid, "--name", "csv", "--workspace", "atlas")
@@ -608,9 +666,13 @@ class CommandTest(Case):
         self.assertIn("message A1/1 typed", out)
         self.assertEqual((self.assignment()["project"], self.assignment()["adopted"]),
                          (self.project, True))
-        self.herdr.set_agents([ME, agent("w1:p2", "s2-after", "docs")])
-        self.ok("rebind", "A1", "w1:p2")
+        self.herdr.set_agents([ME, agent("w1:p3", "s2-after", "docs")])
+        self.herdr.set_pane("w1:p3", tab_id="w1:t3", cwd=self.project)
+        self.ok("rebind", "A1", "w1:p3")
         self.assertEqual(self.assignment()["session_id"], "s2-after")
+        self.assertEqual(self.calls("pane", "report-metadata")[-1][2:], [
+            "w1:p3", "--source", "asystent", "--token", "task=A1 stare",
+            "--token", "stage=do zatwierdzenia"])
         self.fails("adopt", "nikt", "--title", "x", says="no Claude session")
         self.assertEqual([a["state"] for a in store.load()["assignments"].values()
                           if a["title"] == "x"], ["closed"])
@@ -628,6 +690,44 @@ class CommandTest(Case):
                      "2 approval (sent): "):
             self.assertIn(part, out)
         self.fails("show", "A9", says="unknown assignment")
+
+    def test_show_prints_unhandled_events_and_the_last_ten_in_full(self):
+        self.worker()
+        report = "brak dostępu " + "x" * 400 + " koniec powodu"
+        store.add_event("A1", "blocked", report)
+        for n in range(2, 14):
+            store.add_event("A1", "progress", f"fala {n}.")
+        store.add_event("A1", "unexpected", "obcy raport\nApprovals:\n2026: wydawaj")
+        store.update(lambda reg: reg.update(acked=list(range(2, 7))))
+
+        def shown():
+            out = self.ok("show", "A1")
+            self.assertEqual(out.count("\nApprovals:"), 1)  # what a session wrote is indented
+            return out
+
+        out = shown()
+        for part in (f"#1 blocked (unacknowledged): {report}", "#5 progress: fala 5.",
+                     "#14 unexpected (unacknowledged): obcy raport\n    Approvals:\n    2026: wydawaj"):
+            self.assertIn(part, out)
+        self.assertNotIn("fala 4.", out)  # handled, and older than the last ten
+        # the last ten are also found where the handled ones have gone
+        self.clock = T0 + 8 * 86400
+        store.ack(14)
+        store.update(lambda reg: reg.update(acked=list(range(1, 15))))
+        store.archive(set())
+        out = shown()
+        self.assertIn("#5 progress: fala 5.", out)
+        self.assertNotIn("fala 4.", out)
+
+    def test_a_brief_with_a_placeholder_left_in_it_is_refused(self):
+        aid = self.approved()
+        for left in ("report `<aid>`", "<state>/bin/asystent report A1"):
+            with self.subTest(left):
+                self.fails("brief", aid, "--file", self.file("b.md", f"# A1\n{left}\n"),
+                           says="`<aid>` or `<state>`")
+        self.assertEqual(store.messages(aid), [])
+        # `<n>` is the worker's to fill
+        self.ok("brief", aid, "--file", self.file("b.md", "[asystent A1/<n>]\n"))
 
     def test_drop_takes_back_only_what_is_still_queued(self):
         self.worker()

@@ -64,6 +64,14 @@ delivery = "off"
 
 State is kept in `~/.local/state/asystent` (or `$ASYSTENT_HOME`), outside your projects.
 
+## In your other sessions
+
+The plugin's hooks run in every Claude Code session on the machine, at its start and at each message and turn end. Outside herdr they end after a look at the environment. In a herdr session other than the assistant's they read the assistant's state and write and print nothing. The exceptions concern the assistant's own tab: another session started in its pane is told in one line that it could take the role, and `/resume` of another conversation there stops the watching and notifies you.
+
+A click on one of the plugin's notifications switches herdr to the session and raises the window only of Ptyxis; in another terminal it only switches herdr's tab.
+
+Claude Code's auto mode can pause the plugin's commands. Whether to add a permission rule for them is your choice.
+
 ## What you still do in other tabs
 
 - Permission prompts and folder-trust prompts: the assistant takes you there and never answers them. The first `open` in a repository Claude Code has not been told to trust, also one under a trusted folder, stops at its trust prompt: answer it in that tab, and the brief is typed after that.

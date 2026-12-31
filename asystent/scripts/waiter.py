@@ -31,8 +31,12 @@ BEAT_S = 15
 STALE_BEAT_S = 90
 QUIET_S = 10 * 60
 PAUSE_CHECK_S = 60 * 60
+ARCHIVE_EVERY_S = 60 * 60
 REWAKE_S = 5 * 60
 MISSING_S = 10
+# a dialog the owner is answering needs nobody, longer so in the pane they are in
+DIALOG_S = 15
+FOCUSED_DIALOG_S = 2 * 60
 DOWN_GRACE_S = 2 * 60
 DOWN_REMIND_S = 60 * 60
 FORGET_FAILURE_S = 60 * 60
@@ -60,6 +64,15 @@ def _numbering(reg: dict, agent: dict) -> str:
     return f"{epoch}:{agent.get('state_change_seq', 0)}"
 
 
+def _dialog_due(reg: dict, found: dict) -> float | None:
+    """When the dialog this agent is at will have stood long enough, if it is at one."""
+    seen = reg.get("sessions", {}).get(_place(found))
+    if not seen or not seen.get("blocked") \
+            or seen["seq"] != found.get("state_change_seq", 0):
+        return None
+    return seen["blocked"] + (FOCUSED_DIALOG_S if found.get("focused") else DIALOG_S)
+
+
 def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
     """What is wrong right now; `key` names one occurrence of it.
 
@@ -72,6 +85,9 @@ def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
     result = []
     for found in others:
         if found.get("agent") != "claude" or found.get("agent_status") != "blocked":
+            continue
+        due = _dialog_due(reg, found)
+        if due is None or now < due:
             continue
         pane = found["pane_id"]
         aid = next((aid for aid, session in live.items() if session is found), None)
@@ -115,8 +131,10 @@ def conditions(reg: dict, agents: list[dict] | None, now: float) -> list[dict]:
         fate = {"queued": "is not typed yet and will be retried",
                 "sending": "may not have been submitted and is not retried: look at the tab",
                 "sent": "was typed but not acknowledged"}[message["state"]]
+        # by state: a message can fall overdue again for another reason
+        key = f"undelivered:{aid}:{n}:{message['state']}"
         result.append(_condition(
-            "undelivered", f"undelivered:{aid}:{n}", aid, reg["assignments"][aid].get("pane_id"),
+            "undelivered", key, aid, reg["assignments"][aid].get("pane_id"),
             f"message {n} ({message['kind']}) {fate}, for over 15 minutes"))
     return result
 
@@ -163,18 +181,18 @@ def _observed(reg: dict, agents: list[dict], server: str | None, now: float) -> 
             continue
         seq = found.get("state_change_seq", 0)
         known = sessions.get(_place(found))
-        epoch, stopped = 0, None
+        epoch, stopped, blocked = 0, None, None
         if known:
             again = seq < known["seq"] or restarted(known)
             epoch = known["epoch"] + again
             if not again and seq == known["seq"]:
-                stopped = known["stopped"]
-        if found.get("agent_status") not in STOPPED:
-            stopped = None
-        elif stopped is None:
-            stopped = now
+                stopped, blocked = known["stopped"], known.get("blocked")
+        status = found.get("agent_status")
+        stopped = (stopped or now) if status in STOPPED else None
+        blocked = (blocked or now) if status == "blocked" else None
         sessions[_place(found)] = {"seq": seq, "epoch": epoch, "stopped": stopped,
-                                 "server": server or (known and known["server"])}
+                                   "blocked": blocked,
+                                   "server": server or (known and known["server"])}
     missing = {}
     for aid, assignment in reg["assignments"].items():
         session = assignment["session_id"]
@@ -187,6 +205,15 @@ def _observed(reg: dict, agents: list[dict], server: str | None, now: float) -> 
             # a restarted herdr lists sessions late; the absence itself is still the same one
             known = {**known, "server": server, "since": now}
         missing[aid] = known
+    # a pane gone this long is forgotten: what its numbering named has left the log by then
+    live = {_place(a) for a in agents if a.get("agent") == "claude"}
+    for place, known in list(sessions.items()):
+        if place not in live:
+            gone = known.get("gone", now)
+            if now - gone > store.ARCHIVE_AFTER_S:
+                del sessions[place]
+            else:
+                sessions[place] = {**known, "gone": gone}
     return {"sessions": sessions, "missing": missing, "herdr_down": None}
 
 
@@ -222,6 +249,18 @@ class _Waiter:
         self.events: Events | None = None
         self.subscribed: set[str] = set()
         self.next_compare = self.next_flush = self.next_beat = 0.0
+        self.stamp: tuple | None = None
+        self.reg: dict = {}
+        self.unacked: list[dict] = []
+
+    def _read(self) -> dict:
+        """The register, read again, and the unacknowledged events, only after a change."""
+        stamp = store.stamp()  # before the read: what is written during it shows next time
+        if stamp != self.stamp:
+            self.reg = store.load()
+            self.unacked = store.unacked(self.reg)
+            self.stamp = stamp
+        return self.reg
 
     def claim(self) -> bool:
         """Becomes the one waiter, unless another one of this session is at work."""
@@ -257,7 +296,7 @@ class _Waiter:
         return bool(assistant) and assistant["session_id"] == self.session_id
 
     def _wanted(self) -> bool:
-        reg = store.load()
+        reg = self._read()
         if (reg["watcher"] or {}).get("token") != self.token or not self._assistants(reg):
             return False
         return not _claude_gone(self.claude)
@@ -285,7 +324,7 @@ class _Waiter:
             if text:
                 return 2, text
             if store.now() >= deadline:
-                down = store.load().get("herdr_down")
+                down = self._read().get("herdr_down")
                 return 2, RENEW + (" herdr still does not answer: panes are not watched."
                                    if down else "")
             if store.now() >= self.next_flush:
@@ -321,7 +360,7 @@ class _Waiter:
 
     def compare(self) -> None:
         """Turns what is wrong into events, subscribing first so that nothing slips between."""
-        reg = store.load()
+        reg = dict(self._read())  # what is seen now is added to it
         try:
             agents = herdr_api.agents()
             panes = {a["pane_id"] for a in agents if a.get("agent") == "claude"}
@@ -341,23 +380,28 @@ class _Waiter:
         if any(reg.get(name) != value for name, value in seen.items()):
             store.update(lambda saved: saved.update(seen))
         reg.update(seen)
-        for found in conditions(reg, agents, now):
+        holding = conditions(reg, agents, now)
+        for found in holding:
             store.add_event(found["aid"], found["kind"], found["text"],
                             pane=found["pane"], key=found["key"])
-        for gone in seen.get("missing", {}).values():
-            if now < gone["since"] + MISSING_S:  # look again as soon as that can tell
-                self.next_compare = min(self.next_compare, gone["since"] + MISSING_S)
+        # without herdr it cannot be told which conditions still hold
+        if agents is not None and now - reg.get("archived", 0) >= ARCHIVE_EVERY_S:
+            store.archive({found["key"] for found in holding})
+        # look again as soon as that can tell
+        due = [gone["since"] + MISSING_S for gone in seen.get("missing", {}).values()]
+        due += [_dialog_due(reg, a) for a in agents or [] if a.get("agent_status") == "blocked"]
+        self.next_compare = min([self.next_compare, *(d for d in due if d and now < d)])
 
     def wake(self) -> str:
         parts = []
-        unacked = store.unacked()
+        self._read()
         now = store.now()
-        if to_wake(unacked, now):
+        if to_wake(self.unacked, now):
             # `ack` covers everything woken up to its number, so all of that is shown
-            shown = [e for e in unacked if e["kind"] in store.WAKE_KINDS]
+            shown = [e for e in self.unacked if e["kind"] in store.WAKE_KINDS]
             store.mark_woken([e["seq"] for e in shown], now)
             parts.append(_text(store.load(), shown))
-        down = store.load().get("herdr_down")
+        down = self._read().get("herdr_down")
         if (down and now - down["since"] >= DOWN_GRACE_S
                 and (down["told"] is None or now - down["told"] >= DOWN_REMIND_S)):
             parts.append(self._herdr_down(down, now))

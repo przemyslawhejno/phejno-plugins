@@ -42,6 +42,27 @@ def show(title: str, body: str, session_id: str, slot: str | None = None) -> Non
     threading.Thread(target=child.wait, daemon=True).start()
 
 
+def _turn_end_needs_owner(found: dict, agents: list[dict]) -> bool:
+    """Not for the assistant's own turn, nor for delegated work it will pick up itself."""
+    try:
+        reg = store.load()
+    except (OSError, store.StoreError):
+        return True
+    assistant = herdr_api.resolve(reg["assistant"] or {}, agents)
+    if found is assistant:
+        return False
+    if not any(a["state"] != "closed" and herdr_api.resolve(a, [found])
+               for a in reg["assignments"].values()):
+        return True
+    # it is at work between a wake and the turn's end that starts the next waiter
+    if assistant and assistant.get("agent_status") == "working":
+        return False
+    import waiter  # which imports this module
+
+    watcher = reg["watcher"]
+    return not (waiter.alive(reg, store.now()) and role.process(watcher["pid"]))
+
+
 class _Watch:
     """What was last seen survives a lost connection, so changes made meanwhile are shown."""
 
@@ -77,6 +98,8 @@ class _Watch:
                 del self.pending[key]
             elif time.monotonic() >= due:
                 del self.pending[key]
+                if status == "done" and not _turn_end_needs_owner(found, agents):
+                    continue
                 title = found.get("name") or found.get("terminal_title_stripped") \
                     or found.get("terminal_title") or "Claude"
                 try:

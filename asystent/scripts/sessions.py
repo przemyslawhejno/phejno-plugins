@@ -11,7 +11,7 @@ import os
 import re
 import shlex
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Iterator
 
@@ -86,16 +86,24 @@ def open_session(aid: str, name: str, workspace_label: str, force: bool = False)
                           "another one needs the owner's word (force)")
 
         tab_id, pane_id = _left_tab(assignment) or _new_tab(workspace_label, name, project)
-        # recorded before the start: whatever happens next, the tab is known
-        _update(aid, agent=name, pane_id=pane_id, session_id=None,
-                left_tab={"tab_id": tab_id, "pane_id": pane_id})
+        old = assignment["session_id"]
+        # a delivery under way to the old session would put its message back after the drop
+        with deliver.typing_lock(old) if old else nullcontext():
+            dropped = store.drop_before_brief(aid)
+            # recorded before the start: whatever happens next, the tab is known
+            _update(aid, agent=name, pane_id=pane_id, session_id=None,
+                    left_tab={"tab_id": tab_id, "pane_id": pane_id})
         try:
             started = herdr_api.call("agent", "start", name, "--kind", "claude",
                                      "--pane", pane_id, timeout=START_TIMEOUT_S)["agent"]
         except herdr_api.HerdrError as exc:
             if exc.code != "agent_not_ready":
+                # the next try has nothing left of these to name
+                lines = [f"dropped from before the brief: {view.named(aid, dropped)}",
+                         *view.reopened(aid, dropped)] if dropped else []
+                said = "".join(f"; {line}" for line in lines)
                 raise Refused(f"starting the session failed ({exc}); tab {tab_id} "
-                              f"(pane {pane_id}) is left and the next try uses it") from None
+                              f"(pane {pane_id}) is left and the next try uses it{said}") from None
             status = "blocked"
             _update(aid, left_tab=None)
             store.add_event(aid, "blocked", f"{name} waits at a prompt in its tab: "
@@ -107,7 +115,7 @@ def open_session(aid: str, name: str, workspace_label: str, force: bool = False)
             # without one the delivery reads it; never overwrite what it may have saved
             _update(aid, left_tab=None, **({"session_id": session_id} if session_id else {}))
     label(pane_id, aid, assignment["title"], "start")
-    return {"pane_id": pane_id, "status": status}
+    return {"pane_id": pane_id, "status": status, "dropped": dropped}
 
 
 def adopt(aid: str, target: str) -> None:
@@ -154,6 +162,9 @@ def rebind(aid: str, target: str) -> None:
         # a delivery to the old session would otherwise write its id back
         with deliver.typing_lock(old or herdr_api.session_id(found)):
             _tie(aid, found)
+    finished = assignment["state"] in ("done", "failed")
+    stage = (not finished and assignment["stage"]) or view.STATE_NAMES[assignment["state"]]
+    label(found["pane_id"], aid, assignment["title"], view.one_line(stage, 40))
 
 
 def show_dialog(target: str) -> dict:

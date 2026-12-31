@@ -29,6 +29,9 @@ ACKNOWLEDGE = """
 
 Acknowledge this message first: `{launcher} report {aid} received '<one line>' --message {n}`
 """
+# handled events this old leave the log, which is read whole
+ARCHIVE_AFTER_S = 7 * 24 * 60 * 60
+ARCHIVE = "events-archive.jsonl"
 APPROVAL_SECTION = """
 
 ## Owner's approval, relayed by the assistant
@@ -63,13 +66,34 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+def _signature(name: str) -> tuple | None:
+    """Differs after every write: the log grows, and `_write` never repeats a time."""
+    try:
+        found = (state_dir() / name).stat()
+    except FileNotFoundError:
+        return None
+    return str(state_dir()), found.st_ino, found.st_size, found.st_mtime_ns
+
+
+def stamp() -> tuple:
+    """Changes whenever the register or the event log does, also twice within one instant."""
+    return _signature("register.json"), _signature("events.jsonl")
+
+
 def _write(path: Path, text: str) -> None:
+    try:
+        before = path.stat().st_mtime_ns
+    except FileNotFoundError:
+        before = 0
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(text)
             out.flush()
             os.fsync(out.fileno())
+        # the file system's clock is coarse, and `stamp` must see every write
+        written = max(time.time_ns(), before + 1)
+        os.utime(tmp, ns=(written, written))
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
@@ -176,19 +200,41 @@ def _withdraw(assignment: dict,
     return dropped, typed
 
 
+def mark_dropped(assignment: dict, message: dict) -> None:
+    """The message will never be typed, so a question it was to answer is open again."""
+    message["state"] = "dropped"
+    for question in assignment["questions"]:
+        if question["seq"] == message.get("answers"):
+            question["answered_at"] = None
+
+
 def _drop_queued(assignment: dict, keep: tuple[str, ...] = ()) -> list[dict]:
     queued = [m for m in assignment["messages"]
               if m["state"] == "queued" and m["kind"] not in keep]
     for message in queued:
-        message["state"] = "dropped"
+        mark_dropped(assignment, message)
     return queued
+
+
+def drop_before_brief(aid: str) -> list[dict]:
+    """Drops what was queued before the newest waiting brief: a new session starts with that."""
+    def drop(reg: dict) -> list[dict]:
+        assignment = _assignment(reg, aid)
+        brief = max((m["n"] for m in assignment["messages"]
+                     if m["kind"] == "brief" and m["state"] == "queued"), default=0)
+        older = [m for m in assignment["messages"] if m["state"] == "queued" and m["n"] < brief]
+        for message in older:
+            mark_dropped(assignment, message)
+        return older
+
+    return update(drop)
 
 
 def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
     """Takes back every approval of the assignment and drops every waiting message that orders
     work: an adoption only says how to report, which the session still has to be able to do.
 
-    Returns the messages dropped, and those typed or being typed with an approval.
+    Returns the messages dropped, and those typed with an approval or caught being typed.
     """
     def take_back(reg: dict) -> tuple[list[dict], list[dict]]:
         assignment = _assignment(reg, aid)
@@ -198,7 +244,9 @@ def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
             # claimed but perhaps not typed yet: the delivery then drops it
             if message["state"] == "sending" and message["kind"] != "adoption":
                 message["withdrawn"] = True
-        return sorted(dropped, key=lambda m: m["n"]), typed
+                if message not in typed:
+                    typed.append(message)
+        return sorted(dropped, key=lambda m: m["n"]), sorted(typed, key=lambda m: m["n"])
 
     return update(take_back)
 
@@ -219,9 +267,24 @@ def note(aid: str, kind: str, text: str) -> None:
         {"kind": kind, "text": text, "time": now()}))
 
 
+# the log is parsed again only after it has changed
+_parsed: tuple = (None, [])
+
+
 def _events() -> list[dict]:
+    global _parsed
+    # before the read: what is written during it shows the next time
+    signature = _signature("events.jsonl")
+    if signature is None:
+        return []
+    if signature != _parsed[0]:
+        _parsed = signature, _read_events("events.jsonl")
+    return _parsed[1]
+
+
+def _read_events(name: str) -> list[dict]:
     try:
-        raw = (state_dir() / "events.jsonl").read_bytes()
+        raw = (state_dir() / name).read_bytes()
     except FileNotFoundError:
         return []
     events = []
@@ -233,9 +296,13 @@ def _events() -> list[dict]:
     return events
 
 
-def _append_event(event: dict) -> None:
-    with open(state_dir() / "events.jsonl", "a+b") as log:
-        line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+def _lines(events: list[dict]) -> str:
+    return "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events)
+
+
+def _append_events(name: str, events: list[dict]) -> None:
+    with open(state_dir() / name, "a+b") as log:
+        line = _lines(events).encode("utf-8")
         if log.tell():
             log.seek(-1, os.SEEK_END)
             if log.read(1) != b"\n":
@@ -287,7 +354,7 @@ def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
                     *(e["seq"] for e in events)])
         event = {"seq": last + 1, "time": now(),
                  "aid": aid, "kind": kind, "text": text, "file": file, "pane": pane, "key": key}
-        _append_event(event)
+        _append_events("events.jsonl", [event])
         if kind in REPORT_STATES:
             _apply_report(assignment, event)
         reg["applied"] = event["seq"]
@@ -296,11 +363,23 @@ def add_event(aid: str | None, kind: str, text: str, file: str | None = None,
     return update(add)
 
 
-def unacked() -> list[dict]:
-    reg = load()
+def unacked(reg: dict | None = None) -> list[dict]:
+    reg = reg or load()
     acked = set(reg["acked"])
     return [{**event, "woken_at": reg["woken"].get(str(event["seq"]))}
             for event in _events() if event["seq"] not in acked]
+
+
+def events_of(aid: str, last: int) -> list[dict]:
+    """The assignment's unacknowledged events and its `last` newest ones, oldest first."""
+    acked = set(load()["acked"])
+    live = [e for e in _events() if e["aid"] == aid]
+    # the archive is read after the log: an event moved in between is in both, not in neither
+    found = {e["seq"]: e for e in [*live, *_read_events(ARCHIVE)] if e["aid"] == aid}
+    unhandled = {e["seq"] for e in live} - acked
+    newest = sorted(found)[-last:]
+    return [{**found[seq], "unacked": seq in unhandled}
+            for seq in sorted(unhandled.union(newest))]
 
 
 def mark_woken(seqs: list[int], now: float) -> None:
@@ -318,6 +397,32 @@ def ack(seq: int) -> None:
     update(add)
 
 
+def archive(keep: set[str]) -> None:
+    """Moves events acknowledged over a week ago out of the log, so that it stops growing.
+
+    One whose key is in `keep` stays: its condition still holds and must not be told again.
+    Writers append under the lock taken here, so none is lost; a crash leaves an event in
+    both files, never in neither, and `applied` keeps its number from being used again.
+    """
+    def move(reg: dict) -> None:
+        reg["archived"] = now()
+        acked = set(reg["acked"])
+        old, kept = [], []
+        for event in _events():
+            due = event["seq"] in acked and event["key"] not in keep \
+                and reg["archived"] - event["time"] > ARCHIVE_AFTER_S
+            (old if due else kept).append(event)
+        if not old:
+            return
+        _append_events(ARCHIVE, old)
+        _write(state_dir() / "events.jsonl", _lines(kept))
+        gone = {event["seq"] for event in old}
+        reg["acked"] = [seq for seq in reg["acked"] if seq not in gone]
+        reg["woken"] = {seq: at for seq, at in reg["woken"].items() if int(seq) not in gone}
+
+    update(move)
+
+
 def unanswered(assignment: dict) -> list[dict]:
     return [q for q in assignment["questions"] if q["answered_at"] is None]
 
@@ -326,18 +431,20 @@ def open_questions(aid: str) -> list[dict]:
     return unanswered(_assignment(load(), aid))
 
 
+def _close_question(assignment: dict, aid: str, seq: int) -> None:
+    for question in assignment["questions"]:
+        if question["seq"] == seq:
+            question["answered_at"] = now()
+            return
+    raise StoreError(f"{aid} has no question {seq}")
+
+
 def answer_question(aid: str, seq: int) -> None:
-    def answer(reg: dict) -> None:
-        for question in _assignment(reg, aid)["questions"]:
-            if question["seq"] == seq:
-                question["answered_at"] = now()
-                return
-        raise StoreError(f"{aid} has no question {seq}")
-
-    update(answer)
+    update(lambda reg: _close_question(_assignment(reg, aid), aid, seq))
 
 
-def add_message(aid: str, kind: str, text: str) -> dict:
+def add_message(aid: str, kind: str, text: str, answers: int | None = None) -> dict:
+    """With `answers`, the message is the answer to that question and closes it."""
     _check_kind(kind, MESSAGE_KINDS)
 
     def add(reg: dict) -> dict:
@@ -371,6 +478,9 @@ def add_message(aid: str, kind: str, text: str) -> dict:
         _write(path, body)
         message = {"n": n, "kind": kind, "path": str(path.absolute()), "state": "queued",
                    "queued_at": now(), **relayed}
+        if answers is not None:
+            message["answers"] = answers
+            _close_question(assignment, aid, answers)
         messages.append(message)
         return message
 
@@ -430,7 +540,7 @@ def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
         assignment = _assignment(reg, aid)
         for message in assignment["messages"]:
             if message["n"] == n and message["state"] == "queued":
-                message["state"] = "dropped"
+                mark_dropped(assignment, message)
                 if message["kind"] == "brief":
                     return message, _without_brief(assignment), []
                 if message["kind"] != "approval":

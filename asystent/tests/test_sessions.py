@@ -92,7 +92,7 @@ class OpenTest(Case):
     def test_a_missing_workspace_is_created_and_its_pane_used(self):
         aid = self.new()
         self.assertEqual(sessions.open_session(aid, "csv", "atlas"),
-                         {"pane_id": "w9:p1", "status": "idle"})
+                         {"pane_id": "w9:p1", "status": "idle", "dropped": []})
         self.assertEqual(self.calls("workspace", "create"), [
             ["workspace", "create", "--label", "atlas", "--cwd", self.project, "--no-focus"]])
         self.assertEqual(self.calls("tab"), [])
@@ -196,7 +196,7 @@ class OpenTest(Case):
         self.herdr.set_screen("w9:p1", fixture("trust.ansi"))
         aid = self.new()
         self.assertEqual(sessions.open_session(aid, "csv", "atlas"),
-                         {"pane_id": "w9:p1", "status": "blocked"})
+                         {"pane_id": "w9:p1", "status": "blocked", "dropped": []})
         found = self.assignment()
         self.assertEqual((found["agent"], found["pane_id"], found["session_id"]),
                          ("csv", "w9:p1", None))
@@ -208,7 +208,8 @@ class OpenTest(Case):
         self.herdr.set_agents([agent("w9:p1", None, "csv", status="blocked")])
         woken = waiter.wait("me")[1]
         self.assertIn(f"{aid} session csv blocked: ", woken)
-        self.assertIn(f"{aid} session csv pane_blocked: ", woken)
+        self.assertNotIn("pane_blocked", woken)
+        self.assertIn(f"{aid} session csv pane_blocked: ", waiter.wait("me")[1])
         store.ack(store.unacked()[-1]["seq"])
         self.assertIn("renewal", waiter.wait("me", max_s=30)[1])
         self.assertEqual(self.calls("agent", "prompt"), [])
@@ -224,6 +225,28 @@ class OpenTest(Case):
         found = self.assignment()
         self.assertEqual((found["session_id"], found["messages"][0]["state"]), ("new", "sent"))
         self.assertAlmostEqual(clock[0] - accepted, waiter.QUIET_S, delta=20)
+
+    def test_a_delivery_under_way_cannot_put_its_message_back_ahead_of_the_brief(self):
+        aid = self.tied()
+        store.add_message(aid, "message", "stare")
+        store.add_message(aid, "brief", "nowy")
+        self.herdr.set_screen("w1:p1", EMPTY)
+        self.herdr.set_agents([agent()])
+        other, outcome = self.in_thread(sessions.open_session, aid, "csv", "atlas")
+        agents = herdr_api.agents
+
+        def gone_after_the_claim():
+            if other.ident is None and store.messages(aid)[0]["state"] == "sending":
+                self.herdr.set_agents([])
+                other.start()
+                other.join(0.2)
+            return agents()
+
+        with mock.patch.object(herdr_api, "agents", gone_after_the_claim):
+            deliver.flush(aid)
+        other.join(5)
+        self.assertEqual(outcome, ["done"])
+        self.assertEqual([m["state"] for m in store.messages(aid)], ["dropped", "queued"])
 
     def failed_start(self) -> str:
         self.herdr.respond("agent", "start", error="agent_start_failed")
