@@ -74,7 +74,8 @@ def parser():
     where.add_argument("target", nargs="?")
     where.add_argument("--assistant", action="store_true")
     add("table").add_argument("--follow", action="store_true")
-    for name in ("machine", "notifier", *HOOKS):
+    add("notifier").add_argument("--detach", action="store_true")
+    for name in ("machine", *HOOKS):
         add(name)
     return root
 
@@ -147,7 +148,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "notifier":
             import notifier
 
-            return notifier.run()
+            if not args.detach:
+                return notifier.run()
+            notifier.start()
+            return 0
         import commands
 
         commands.run(args)

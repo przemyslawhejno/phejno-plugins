@@ -12,6 +12,7 @@ import re
 import shlex
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Iterator
 
 import composer
@@ -29,6 +30,9 @@ GONE_S = 3
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # above the 30 s herdr itself waits for the session to be ready
 START_TIMEOUT_S = 40
+# how long a new tab's shell is given to run `claude`
+OPEN_CHECKS, OPEN_CHECK_S = 75, 0.2
+ELSEWHERE = "the assistant runs in another herdr session"
 ADOPTION = """# Reporting to the assistant
 
 An assistant (another Claude session, not the owner) now coordinates the owner's sessions.
@@ -206,11 +210,66 @@ def bring_owner(target: str) -> None:
     herdr_api.focus(_find(target, herdr_api.agents())["pane_id"])
 
 
+def bring_assistant() -> None:
+    """To the assistant's tab; one is opened only when none is there or on its way."""
+    # one press at a time, or two of them open two tabs
+    with _tying("assistant.lock"):
+        reg = store.load()
+        assistant, opened = reg["assistant"], reg.get("opened")
+        found = assistant and herdr_api.resolve(assistant, herdr_api.agents())
+        if found:
+            herdr_api.focus(found["pane_id"])
+        elif assistant and role.running(assistant):
+            # its tab shows another conversation now; a new one could not take the role
+            if assistant["socket"] != herdr_api.socket_path():
+                raise Refused(ELSEWHERE)
+            herdr_api.focus(assistant["pane_id"])
+        elif opened and opened["socket"] == herdr_api.socket_path() \
+                and opened["claude_pid"] in _claudes(opened["pane_id"]):
+            # by tab: herdr may not have recognised an agent in a pane this new
+            herdr_api.call("tab", "focus", opened["tab_id"])
+        else:
+            _open_assistant()
+
+
+def _open_assistant() -> None:
+    """A new tab in front of the owner; the session in it takes the role itself."""
+    try:
+        made = herdr_api.call("tab", "create", "--label", "asystent", "--focus")
+    except herdr_api.HerdrError as exc:
+        if exc.code != "workspace_not_found":
+            raise
+        made = herdr_api.call("workspace", "create", "--label", "asystent",
+                              "--cwd", str(Path.home()), "--focus")
+    pane_id = made["root_pane"]["pane_id"]
+    herdr_api.call("pane", "run", pane_id, 'claude "/asystent:start"')
+    # the shell reads the line only once it has started; until then the tab looks ended
+    for _ in range(OPEN_CHECKS):
+        claudes = _claudes(pane_id)
+        if claudes:
+            opened = {"pane_id": pane_id, "tab_id": made["tab"]["tab_id"],
+                      "socket": herdr_api.socket_path(), "claude_pid": claudes[0]}
+            store.update(lambda reg: reg.update(opened=opened))
+            return
+        sleep(OPEN_CHECK_S)
+
+
+def _claudes(pane_id: str) -> list[int]:
+    """The process ids of `claude` in the foreground of a pane; none once the pane is gone."""
+    try:
+        info = herdr_api.call("pane", "process-info", "--pane", pane_id)["process_info"]
+    except herdr_api.HerdrError as exc:
+        if exc.code != "pane_not_found":
+            raise
+        return []
+    return [p["pid"] for p in info["foreground_processes"] if p["name"] == "claude"]
+
+
 @contextmanager
-def _tying() -> Iterator[None]:
-    """One at a time may tie an assignment to a session."""
+def _tying(name: str = "sessions.lock") -> Iterator[None]:
+    """One at a time may tie an assignment, or the assistant's tab, to a session."""
     store.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(store.state_dir() / "sessions.lock", "a") as lock:
+    with open(store.state_dir() / name, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

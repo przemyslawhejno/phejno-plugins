@@ -97,7 +97,7 @@ def _own(assistant: dict, claude: int | None) -> bool:
         and started(claude) == assistant.get("claude_start")
 
 
-def _running(assistant: dict) -> bool:
+def running(assistant: dict) -> bool:
     """Whether the process the assistant registered is still there."""
     pid = assistant.get("claude_pid")
     return bool(pid) and process(pid) is not None and started(pid) == assistant.get("claude_start")
@@ -174,7 +174,7 @@ def take() -> str | None:
     previous = reg["assistant"]
     own = bool(previous) and _own(previous, claude)
     same = bool(previous) and previous["session_id"] == session_id
-    if previous and (not own and _running(previous) or not same and _alive(previous)):
+    if previous and (not own and running(previous) or not same and _alive(previous)):
         raise Refused(f"another session is the assistant (pane {previous.get('pane_id')}); "
                       "this one is read-only: use only `table`, `show` and `machine`")
     aid = None if own and same else _assigned(
@@ -195,6 +195,7 @@ def take() -> str | None:
             "claude_pid": claude, "claude_start": claude and started(claude),
             "started": current["started"] if same else store.now(),
         }
+        reg.pop("opened", None)  # the tab the key opened is no longer on its way
 
     store.update(register)
     return previous["session_id"] if previous and not same else None
@@ -214,7 +215,7 @@ def rebind_assistant(hook_input: dict) -> bool:
         return False
     claude, pane_id = claude_pid(), os.environ.get("HERDR_PANE_ID")
     claimed = pane_id
-    if assistant["session_id"] == session_id and not _running(assistant):
+    if assistant["session_id"] == session_id and not running(assistant):
         claimed = _claimed(assistant, pane_id)
 
     def followed(reg: dict) -> dict | None:
@@ -228,7 +229,7 @@ def rebind_assistant(hook_input: dict) -> bool:
             if not (same or hook_input.get("source") == "clear"):
                 return None
         elif not same or assistant.get("claude_pid") and (
-                not claude or _running(assistant) or _assigned(reg, session_id, claimed)):
+                not claude or running(assistant) or _assigned(reg, session_id, claimed)):
             return None
         return {**assistant, "session_id": session_id, "claude_pid": claude,
                 "claude_start": claude and started(claude),
@@ -281,16 +282,16 @@ def release_left(hook_input: dict) -> None:
             or session_id == assistant["session_id"] or not _own(assistant, claude_pid()):
         return
     store.update(lambda reg: reg.update(watcher=None))
-    _tell(session_id, LEFT, "left")
+    tell(session_id, LEFT, "left")
 
 
 def tell_takeover(assistant: dict) -> bool:
     """Tells the owner that the role has moved; False when that could not be done."""
     body = f"Rolę asystenta przejęła inna sesja (panel {assistant.get('pane_id') or '-'})."
-    return _tell(assistant["session_id"], body, "takeover")
+    return tell(assistant["session_id"], body, "takeover")
 
 
-def _tell(session_id: str, body: str, slot: str) -> bool:
+def tell(session_id: str, body: str, slot: str) -> bool:
     try:
         import notifier
 

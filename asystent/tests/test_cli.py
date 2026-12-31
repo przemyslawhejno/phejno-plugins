@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -658,8 +660,6 @@ class CommandTest(Case):
         self.ok("focus", "--assistant", pane="w1:p1", session="s1")
         self.assertEqual(self.calls("agent", "focus"),
                          [["agent", "focus", "w1:p1"], ["agent", "focus", "w1:p0"]])
-        self.herdr.set_agents([])
-        self.fails("focus", "--assistant", says="no assistant")
 
     def test_table_machine_and_a_table_that_keeps_following(self):
         self.worker()
@@ -679,6 +679,25 @@ class CommandTest(Case):
         self.assertIn("Zlecenie", out)
         self.assertIn("error: server_gone", out)
 
+    def test_q_closes_the_following_table_and_leaves_the_terminal_as_it_was(self):
+        master, keyboard = os.openpty()
+        self.addCleanup(os.close, master)
+        stdin = open(keyboard, encoding="utf-8")
+        self.addCleanup(stdin.close)
+        before = termios.tcgetattr(keyboard)
+        keys = iter([b"x", b"q"])
+
+        def frame(*_):
+            os.write(master, next(keys))
+            return "Zlecenie"
+
+        with mock.patch.object(commands.view, "table", frame), \
+                mock.patch.object(commands, "sleep", side_effect=AssertionError("no keys read")), \
+                mock.patch.object(sys, "stdin", stdin), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(asystent.main(["table", "--follow"]), 0)
+        self.assertEqual(out.getvalue().count("Zlecenie"), 2)  # another key does not close it
+        self.assertEqual(termios.tcgetattr(keyboard), before)
+
     def test_every_failure_is_one_error_line(self):
         self.fails("close", "A9", says="unknown assignment: A9")
         self.fails("nothing", says="nothing")
@@ -689,6 +708,102 @@ class CommandTest(Case):
         self.fails("focus", "csv", says="agent_not_found")
         with mock.patch.object(commands.view, "machine", side_effect=KeyError("x")):
             self.fails("machine", says="KeyError")
+
+
+class HerdrPluginCommandsTest(Case):
+    """What the herdr manifest runs, possibly before there ever was an assistant."""
+
+    def setUp(self):
+        super().setUp()
+        for n in (1, 2, 3):
+            self.claude_in(f"w9:p{n}", 7000 + n)
+
+    def claude_in(self, pane, *pids):
+        """What `pane process-info` shows: the shell, and each `claude` it runs."""
+        processes = [{"name": "sh", "pid": 1}, *({"name": "claude", "pid": p} for p in pids)]
+        self.herdr.respond("pane", "process-info", "--pane", pane,
+                           result={"process_info": {"foreground_processes": processes}})
+
+    def press(self) -> list:
+        """The calls of one press of the assistant's key that show or make a tab."""
+        before = len(self.herdr.calls())
+        self.ok("focus", "--assistant")
+        return [c for c in self.herdr.calls()[before:]
+                if c[:2] not in (["agent", "list"], ["pane", "process-info"])]
+
+    def opens(self, n) -> list:
+        return [["tab", "create", "--label", "asystent", "--focus"],
+                ["pane", "run", f"w9:p{n}", 'claude "/asystent:start"']]
+
+    def test_with_no_live_assistant_its_key_opens_one_in_a_new_tab(self):
+        self.assertEqual(self.press(), self.opens(1))  # never started
+        self.ok("start")
+        self.herdr.set_agents([])
+        self.gone(CLAUDE)
+        self.assertEqual(self.press(), self.opens(2))  # started and gone
+
+    def test_the_tab_just_opened_is_shown_until_its_claude_ends_or_the_pane_goes(self):
+        self.press()
+        self.assertEqual(self.press(), [["tab", "focus", "w9:t1"]])
+        self.claude_in("w9:p1")
+        self.assertEqual(self.press(), self.opens(2))
+        self.herdr.respond("pane", "process-info", "--pane", "w9:p2", error="pane_not_found")
+        self.assertEqual(self.press(), self.opens(3))
+
+    def test_a_started_assistant_is_no_longer_a_tab_on_its_way(self):
+        self.press()
+        self.assertEqual(store.load()["opened"]["pane_id"], "w9:p1")
+        self.ok("start")
+        self.assertNotIn("opened", store.load())
+
+    def test_two_presses_at_once_open_one_tab(self):
+        self.claude_in("w9:p1")  # the shell has not run the line yet
+        second = threading.Thread(target=sessions.bring_assistant)
+
+        def shell_is_slow(_):
+            if second.ident is None:
+                second.start()
+                second.join(0.2)
+                self.assertTrue(second.is_alive(), "the second press did not wait")
+                self.claude_in("w9:p1", 7001)
+
+        with mock.patch.object(sessions, "sleep", shell_is_slow):
+            sessions.bring_assistant()
+        second.join(5)
+        self.assertEqual(len(self.calls("tab", "create")), 1)
+        self.assertEqual(self.calls("tab", "focus"), [["tab", "focus", "w9:t1"]])
+
+    def test_the_running_assistant_is_shown_whatever_conversation_its_tab_holds(self):
+        self.ok("start")
+        self.herdr.set_agents([agent(session="resumed")])
+        self.assertEqual(self.press(), [["agent", "focus", "w1:p0"]])
+        store.update(lambda reg: reg["assistant"].update(socket="/elsewhere.sock"))
+        self.fails("focus", "--assistant", says="another herdr session")
+        self.assertEqual(self.notified, [])  # in a terminal the error is there to read
+        with mock.patch.dict(os.environ, {"HERDR_PLUGIN_ACTION_ID": "open"}):
+            self.fails("focus", "--assistant", says="another herdr session")
+        self.assertEqual(self.notified, [(
+            "Asystent", "Nie udało się przejść do asystenta: działa w innej sesji herdr.",
+            "", "focus")])
+        self.assertEqual(self.calls("tab", "create"), [])
+
+    def test_any_failure_of_the_key_is_told_and_a_failing_notification_changes_nothing(self):
+        self.herdr.respond("tab", "create", error="server_gone")
+        with mock.patch.dict(os.environ, {"HERDR_PLUGIN_ACTION_ID": "open"}):
+            self.fails("focus", "--assistant", says="server_gone")
+            self.assertIn("server_gone", self.notified[0][1])
+            with mock.patch.object(notifier, "show", side_effect=OSError("no python")):
+                self.fails("focus", "--assistant", says="server_gone")
+
+    def test_with_no_workspace_open_one_is_made_for_the_assistant(self):
+        self.herdr.respond("tab", "create", error="workspace_not_found")
+        self.assertEqual(self.press()[1:], [
+            ["workspace", "create", "--label", "asystent", "--cwd", str(Path.home()), "--focus"],
+            self.opens(1)[1]])
+
+    def test_the_notifier_can_be_left_running_by_a_caller_that_ends(self):
+        self.ok("notifier", "--detach")  # before anything has made the state folder
+        self.assertEqual(self.started, [[sys.executable, str(notifier.SCRIPT), "notifier"]])
 
 
 class ReportTest(Case):

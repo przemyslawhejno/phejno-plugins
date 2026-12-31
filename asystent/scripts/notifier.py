@@ -185,7 +185,7 @@ def start() -> None:
         if not (record and _outdated(record) and _proven(record)):
             return
         _end(record["pid"])
-    with open(store.state_dir() / "notifier.log", "a") as log:
+    with open(store.private_dir(store.state_dir()) / "notifier.log", "a") as log:
         child = subprocess.Popen(
             [sys.executable, str(SCRIPT), "notifier"], stdin=subprocess.DEVNULL,
             stdout=log, stderr=log, start_new_session=True)
