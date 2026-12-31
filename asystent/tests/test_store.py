@@ -4,16 +4,15 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS))
 
-import store  # noqa: E402
+from helpers import SCRIPTS, Case
+
+import store
 
 ADD_25 = """
 import sys
@@ -24,24 +23,15 @@ for i in range(25):
 """
 
 
-class StoreTest(unittest.TestCase):
+class StoreTest(Case):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name) / "state"
-        env = mock.patch.dict(os.environ, {"ASYSTENT_HOME": str(self.home)})
-        env.start()
-        self.addCleanup(env.stop)
+        self.home = self.temp_dir() / "state"
+        self.patch(mock.patch.dict(os.environ, {"ASYSTENT_HOME": str(self.home)}))
         self.clock = 1_000_000.0
-        clock = mock.patch.object(store, "now", lambda: self.clock)
-        clock.start()
-        self.addCleanup(clock.stop)
+        self.patch(mock.patch.object(store, "now", lambda: self.clock))
 
     def new(self) -> str:
         return store.new_assignment("Tytuł", "/repo", "zrób to")
-
-    def assignment(self, aid="A1") -> dict:
-        return store.load()["assignments"][aid]
 
     def seqs(self) -> list:
         return [e["seq"] for e in store.unacked()]
@@ -51,8 +41,9 @@ class RegisterTest(StoreTest):
     def test_reading_creates_nothing(self):
         self.assertEqual([], store.unacked())
         reg = store.load()
-        self.assertEqual((1, None, {}, None),
-                         (reg["schema"], reg["assistant"], reg["assignments"], reg["watcher"]))
+        self.assertEqual((None, {}, None),
+                         (reg["assistant"], reg["assignments"], reg["watcher"]))
+        self.assertNotIn("schema", reg)
         self.assertFalse(self.home.exists())
 
     def test_ids_are_sequential_and_survive_reload(self):
@@ -120,11 +111,17 @@ class RegisterTest(StoreTest):
         self.assertEqual((1, "brief", "queued", self.clock),
                          (first["n"], first["kind"], first["state"], first["queued_at"]))
         self.assertEqual(store.assignment_dir("A1"), Path(first["path"]).parent)
-        self.assertEqual("dalej\n", Path(second["path"]).read_text(encoding="utf-8"))
+        launcher = store.state_dir().absolute() / "bin" / "asystent"
+        ack = (f"Acknowledge this message first: `{launcher} report A1 received '<one line>' "
+               "--message 2`\n")
+        self.assertEqual(f"dalej\n\n{ack}", Path(second["path"]).read_text(encoding="utf-8"))
+
         self.assertNotEqual(first["path"], second["path"])
         store.set_message("A1", 2, state="sent", sent_at=5)
         self.assertEqual(["queued", "sent"], [m["state"] for m in store.messages("A1")])
         self.assertEqual(5, store.messages("A1")[1]["sent_at"])
+        adoption = store.add_message("A1", "adoption", "zasady")  # it says how by itself
+        self.assertEqual("zasady\n", Path(adoption["path"]).read_text(encoding="utf-8"))
 
     def test_brief_and_approval_messages_keep_the_approval_in_force(self):
         self.new()
@@ -150,10 +147,13 @@ class RegisterTest(StoreTest):
         for kind in ("brief", "approval"):
             with self.subTest(kind=kind):
                 path = store.add_message("A1", kind, "zażółć\n")["path"]
+                text = Path(path).read_text(encoding="utf-8")
+                before, approval = text.split("\n\n## Owner's approval, relayed by the assistant\n")
+                self.assertRegex(before, r"\Azażółć\n\nAcknowledge this message first: .* report A1 "
+                                         r"received '<one line>' --message \d`\Z")
                 self.assertEqual(
-                    "zażółć\n\n## Owner's approval, relayed by the assistant\n\n"
-                    f"Date: {date}\nCovers: wymagania 1-3\nWords:\n\n{words}\n",
-                    Path(path).read_text(encoding="utf-8"))
+                    "\n"
+                    f"Date: {date}\nCovers: wymagania 1-3\nWords:\n\n{words}\n", approval)
 
     def test_only_a_queued_message_can_be_taken_back(self):
         self.new()
@@ -218,7 +218,7 @@ class EventTest(StoreTest):
         self.new()
 
     def test_parallel_writers_get_one_sequence(self):
-        procs = [subprocess.Popen([sys.executable, "-c", ADD_25, str(SCRIPTS), str(p)])
+        procs = [subprocess.Popen([sys.executable, "-c", ADD_25, SCRIPTS, str(p)])
                  for p in range(4)]
         self.assertEqual([0] * 4, [p.wait(timeout=60) for p in procs])
         lines = (self.home / "events.jsonl").read_text(encoding="utf-8").splitlines()

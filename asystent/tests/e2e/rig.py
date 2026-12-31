@@ -57,6 +57,19 @@ def git(folder: Path, *args: str) -> str:
                           text=True).stdout.strip()
 
 
+def _got_through(command: str, later: list) -> bool:
+    """Whether later calls ran what `command` would have: it may be split or reworded."""
+    def plugin_commands(text) -> set[str]:
+        return set(re.findall(r"(?:asystent(?:\.py)?[\"']?|\$\w+[\"']?) "
+                              r"(start|new|approve|brief|open|adopt|send|ack|close|report|show)\b",
+                              str(text)))
+
+    wanted = plugin_commands(command)
+    if wanted:
+        return wanted <= set().union(*(plugin_commands(c) for c in later), set())
+    return command in later
+
+
 class Rig:
     def __init__(self, name: str):
         claude = shutil.which("claude")
@@ -227,9 +240,10 @@ class Rig:
     def launcher(self) -> Path:
         return self.state / "bin/asystent"
 
-    def seed(self, project: Path, pane: str, name: str | None = None) -> str:
+    def seed(self, project: Path, pane: str, name: str | None = None,
+             title: str = "Zadanie testowe", words: str = "zadanie testowe") -> str:
         """An assignment for a session the script started itself, without the model's part."""
-        aid = store.new_assignment("Zadanie testowe", str(project), "zadanie testowe")
+        aid = store.new_assignment(title, str(project), words)
         fields = {"pane_id": pane, "agent": name, "session_id": self.sids.get(name),
                   "state": "working"}
         store.update(lambda reg: reg["assignments"][aid].update(fields))
@@ -272,21 +286,33 @@ class Rig:
         return any("act on each event below" in line and re.search(rf"\\n#{seq} ", line)
                    for line in self.transcript(self.sids[name]))
 
-    def denials(self) -> list[str]:
-        """Commands the auto-mode classifier stopped, in any session of this run."""
+    def denials(self, final: bool = False) -> list[str]:
+        """Commands the auto-mode classifier stopped, in any session of this run.
+
+        With `final`, only those that never ran: denied, or paused to be sent again with no
+        later call getting through.
+        """
         found = []
         for path in self.transcript_files():
-            commands = {}
+            commands, stopped, ran = {}, [], []
             for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
                 content = (json.loads(line).get("message") or {}).get("content")
                 for block in content if isinstance(content, list) else ():
                     if block.get("type") == "tool_use":
-                        commands[block["id"]] = json.dumps(block["input"].get("command",
-                                                           block["name"]))[:200]
-                    elif block.get("type") == "tool_result" and block.get("is_error") \
-                            and "auto mode classifier" in str(block.get("content")):
-                        who = next((n for n, s in self.sids.items() if s in path), "a worker")
-                        found.append(f"{who}: {commands.get(block['tool_use_id'])}")
+                        commands[block["id"]] = block["input"].get("command", block["name"])
+                    elif block.get("type") != "tool_result":
+                        continue
+                    elif not block.get("is_error"):
+                        ran.append((len(ran) + len(stopped), commands.get(block["tool_use_id"])))
+                    elif "auto mode classifier" in str(block.get("content")):
+                        paused = "not a denial" in str(block.get("content"))
+                        stopped.append((len(ran) + len(stopped),
+                                        commands.get(block["tool_use_id"]), paused))
+            who = next((n for n, s in self.sids.items() if s in path), "a worker")
+            for at, command, paused in stopped:
+                later = [c for n, c in ran if n > at]
+                if not (final and paused and _got_through(command, later)):
+                    found.append(f"{who}: {json.dumps(command)[:200]}")
         return found
 
     # evidence and removal

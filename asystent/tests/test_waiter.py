@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
-from helpers import FakeHerdr, composer_screen
+import helpers
+from helpers import Case, HerdrCase, composer_screen
 
 import deliver
 import herdr_api
@@ -24,11 +23,8 @@ CLAUDE, SHELL, DEAD = 100, 200, 999999
 
 
 def agent(pane="w1:p1", session="s1", status="working", seq=1, **fields):
-    found = {"agent": "claude", "pane_id": pane, "agent_status": status,
-             "state_change_seq": seq, "focused": False, **fields}
-    if session:
-        found["agent_session"] = {"value": session}
-    return found
+    return helpers.agent(pane, session, status, state_change_seq=seq,
+                         **{"focused": False, **fields})
 
 
 def assignment(state="working", session="s1", pane="w1:p1", report=None, age=0,
@@ -178,14 +174,10 @@ class ToWakeTest(unittest.TestCase):
         self.assertEqual([e["seq"] for e in waiter.to_wake(events, T0)], [2])
 
 
-class ClaudePidTest(unittest.TestCase):
+class ClaudePidTest(Case):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.proc = Path(tmp.name)
-        patcher = mock.patch.object(role, "PROC", self.proc)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.proc = self.temp_dir()
+        self.patch(mock.patch.object(role, "PROC", self.proc))
 
     def process(self, pid, name, parent):
         (self.proc / str(pid)).mkdir()
@@ -204,13 +196,11 @@ class ClaudePidTest(unittest.TestCase):
         self.assertIsNone(role.claude_pid())
 
 
-class WaitCase(unittest.TestCase):
+class WaitCase(HerdrCase):
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.proc = Path(tmp.name) / "proc"
+        super().setUp()
+        tmp = self.temp_dir()
+        self.proc = tmp / "proc"
         for pid, name, parent in ((os.getpid(), "python3", SHELL), (SHELL, "sh", CLAUDE),
                                   (CLAUDE, "claude", 1)):
             (self.proc / str(pid)).mkdir(parents=True)
@@ -220,7 +210,7 @@ class WaitCase(unittest.TestCase):
         self.notified = []
         self.real_pause = waiter.pause
         for patcher in (
-            mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": tmp.name + "/state"}),
+            mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": str(tmp / "state")}),
             mock.patch.object(store, "now", lambda: self.clock),
             mock.patch.object(role, "PROC", self.proc),
             mock.patch.object(waiter, "pause", self.pause),
@@ -230,8 +220,7 @@ class WaitCase(unittest.TestCase):
             mock.patch.object(herdr_api, "screen", lambda pane: self.screens[pane]),
             mock.patch.object(herdr_api, "prompt", self.prompt),
         ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.patch(patcher)
         store.update(lambda reg: reg.update(assistant={"session_id": "me", "pane_id": "w1:p0"}))
 
     def prompt(self, target, text, working):
@@ -277,10 +266,22 @@ class WakeTest(WaitCase):
         self.assertLessEqual(self.clock - T0, 7)
         header, line = text.splitlines()
         self.assertIn("`ack 1`", header)
+        self.assertIn("from the plugin's Stop hook, also in the middle of a turn", header)
+        self.assertIn("`asystent show <aid>`", header)
         self.assertTrue(header.endswith(view.DATA_NOTE), header)
         self.assertEqual(line, "#1 A1 session docs question: Który format?")
         self.assertEqual(store.unacked()[0]["woken_at"], self.clock)
         self.assertIsNone(self.watcher())
+
+    def test_the_wake_marks_a_done_from_before_the_queued_message(self):
+        self.agents = [agent(status="working")]
+        aid = self.new()
+        store.approve(aid, "tak", "to")
+        store.add_message(aid, "approval", "x")
+        store.add_event(aid, "done", "gotowe")
+        _, text = self.wait()
+        self.assertIn("#1 A1 session docs done (reported before message 1 was acknowledged: "
+                      "about earlier work): gotowe", text)
 
     def test_a_waiter_whose_record_is_cleared_leaves_without_waking(self):
         self.agents = [agent()]
@@ -454,9 +455,7 @@ class HerdrDownTest(WaitCase):
     def setUp(self):
         super().setUp()
         self.down = True
-        patcher = mock.patch.object(herdr_api, "agents", self.listing)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.patch(mock.patch.object(herdr_api, "agents", self.listing))
 
     def listing(self):
         if self.down:

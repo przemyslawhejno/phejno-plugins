@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shlex
 import tempfile
 import time
 from contextlib import contextmanager
@@ -23,6 +24,11 @@ WAKE_KINDS = ("question", "blocked", "done", "failed", "unexpected") + CONDITION
 RECORD_KINDS = ("answer", "unexpected")
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
+# an adoption's text says it itself
+ACKNOWLEDGE = """
+
+Acknowledge this message first: `{launcher} report {aid} received '<one line>' --message {n}`
+"""
 APPROVAL_SECTION = """
 
 ## Owner's approval, relayed by the assistant
@@ -74,7 +80,7 @@ def load() -> dict:
     try:
         text = (state_dir() / "register.json").read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {"schema": 1, "assistant": None, "assignments": {}, "watcher": None,
+        return {"assistant": None, "assignments": {}, "watcher": None,
                 "woken": {}, "acked": [], "applied": 0}
     try:
         return json.loads(text)
@@ -170,20 +176,41 @@ def _withdraw(assignment: dict,
     return dropped, typed
 
 
+def _drop_queued(assignment: dict, keep: tuple[str, ...] = ()) -> list[dict]:
+    queued = [m for m in assignment["messages"]
+              if m["state"] == "queued" and m["kind"] not in keep]
+    for message in queued:
+        message["state"] = "dropped"
+    return queued
+
+
 def withdraw(aid: str) -> tuple[list[dict], list[dict]]:
-    """Takes back every approval of the assignment; returns as `_withdraw` does."""
-    return update(lambda reg: _withdraw(_assignment(reg, aid), lambda approval: True))
+    """Takes back every approval of the assignment and drops every waiting message that orders
+    work: an adoption only says how to report, which the session still has to be able to do.
+
+    Returns the messages dropped, and those typed or being typed with an approval.
+    """
+    def take_back(reg: dict) -> tuple[list[dict], list[dict]]:
+        assignment = _assignment(reg, aid)
+        dropped, typed = _withdraw(assignment, lambda approval: True)
+        dropped += _drop_queued(assignment, keep=("adoption",))
+        for message in assignment["messages"]:
+            # claimed but perhaps not typed yet: the delivery then drops it
+            if message["state"] == "sending" and message["kind"] != "adoption":
+                message["withdrawn"] = True
+        return sorted(dropped, key=lambda m: m["n"]), typed
+
+    return update(take_back)
 
 
-def close_assignment(aid: str) -> None:
-    def close(reg: dict) -> None:
+def close_assignment(aid: str) -> list[dict]:
+    """Closes it; returns the messages that will now never be typed."""
+    def close(reg: dict) -> list[dict]:
         assignment = _assignment(reg, aid)
         assignment["state"] = "closed"
-        for message in assignment["messages"]:
-            if message["state"] == "queued":
-                message["state"] = "dropped"
+        return _drop_queued(assignment)
 
-    update(close)
+    return update(close)
 
 
 def note(aid: str, kind: str, text: str) -> None:
@@ -291,8 +318,12 @@ def ack(seq: int) -> None:
     update(add)
 
 
+def unanswered(assignment: dict) -> list[dict]:
+    return [q for q in assignment["questions"] if q["answered_at"] is None]
+
+
 def open_questions(aid: str) -> list[dict]:
-    return [q for q in _assignment(load(), aid)["questions"] if q["answered_at"] is None]
+    return unanswered(_assignment(load(), aid))
 
 
 def answer_question(aid: str, seq: int) -> None:
@@ -320,12 +351,21 @@ def add_message(aid: str, kind: str, text: str) -> dict:
                 raise StoreError(f"{aid} has no approval in force to relay with its {kind}")
             # an approval covers what it was given for, not what is approved later
             relayed = {"approval": dict(approvals[-1])}
+        messages = assignment["messages"]
+        n = len(messages) + 1
+        if kind == "brief":
+            # this brief carries the approval, so none that still waits is typed beside it
+            for message in messages:
+                if message["kind"] == "approval" and message["state"] == "queued":
+                    message.update(state="dropped", overtaken=n)
         body = text if text.endswith("\n") else text + "\n"
+        if kind != "adoption":
+            # without it a message stays unacknowledged and is reported as undelivered
+            launcher = shlex.quote(str(state_dir().absolute() / "bin" / "asystent"))
+            body = body.rstrip("\n") + ACKNOWLEDGE.format(launcher=launcher, aid=aid, n=n)
         if relayed:
             # the typed quote may be cut, so the file always holds all of it
             body = body.rstrip("\n") + APPROVAL_SECTION.format(**relayed["approval"])
-        messages = assignment["messages"]
-        n = len(messages) + 1
         private_dir(state_dir() / "assignments")
         path = private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
         _write(path, body)
@@ -352,16 +392,47 @@ def set_message(aid: str, n: int, **fields) -> None:
     update(change)
 
 
+def overtaken(message: dict, messages: list[dict]) -> bool:
+    """Whether a brief written after this approval message carries its approval."""
+    return message["kind"] == "approval" and any(
+        m["kind"] == "brief" and m["n"] > message["n"] and m["state"] != "dropped"
+        for m in messages)
+
+
+def _without_brief(assignment: dict) -> list[dict]:
+    """Settles the approval messages around a brief just taken back.
+
+    With another brief left, those no brief overtakes any more wait again. With none, no approval is typed on
+    its own: the next brief carries it. Returns the messages dropped for that.
+    """
+    messages = assignment["messages"]
+    approvals = [m for m in messages if m["kind"] == "approval"]
+    if any(m["kind"] == "brief" and m["state"] != "dropped" for m in messages):
+        for message in approvals:
+            if message["state"] == "dropped" and "overtaken" in message \
+                    and message["approval"] in in_force(assignment) \
+                    and not overtaken(message, messages):
+                message["state"] = "queued"
+        return []
+    waiting = [m for m in approvals if m["state"] == "queued"]
+    for message in waiting:
+        message["state"] = "dropped"
+    return waiting
+
+
 def drop_message(aid: str, n: int) -> tuple[dict, list[dict], list[dict]]:
     """Takes back a message that has not been typed yet; an approval message, its approval too.
 
     Returns the message, the others dropped with it and those already typed with its approval.
+    A brief takes with it the approval messages that would be left without any brief.
     """
     def drop(reg: dict) -> tuple[dict, list[dict], list[dict]]:
         assignment = _assignment(reg, aid)
         for message in assignment["messages"]:
             if message["n"] == n and message["state"] == "queued":
                 message["state"] = "dropped"
+                if message["kind"] == "brief":
+                    return message, _without_brief(assignment), []
                 if message["kind"] != "approval":
                     return message, [], []
                 relayed = message["approval"]

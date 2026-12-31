@@ -33,6 +33,10 @@ def _width(char: str) -> int:
     return 2 if unicodedata.east_asian_width(char) in "WF" else 1
 
 
+def _columns(text: str) -> int:
+    return len(text) if text.isascii() else sum(map(_width, text))
+
+
 def _printable(text: str, keep: str = "") -> str:
     return "".join(
         c if c in keep or not (unicodedata.category(c)[0] == "C"
@@ -42,7 +46,7 @@ def _printable(text: str, keep: str = "") -> str:
 
 def one_line(text: str, width: int) -> str:
     text = " ".join(_printable(text).split())
-    if sum(map(_width, text)) <= width:
+    if _columns(text) <= width:
         return text
     used, kept = 0, ""
     for char in text:
@@ -55,10 +59,6 @@ def one_line(text: str, width: int) -> str:
 
 def _open(reg: dict) -> dict:
     return {aid: a for aid, a in reg["assignments"].items() if a["state"] != "closed"}
-
-
-def _questions(assignment: dict) -> list[dict]:
-    return [q for q in assignment["questions"] if q["answered_at"] is None]
 
 
 def _others(reg: dict, agents: list[dict]) -> list[dict]:
@@ -77,7 +77,7 @@ def _age(report: dict | None, now: float) -> str:
 
 
 def _waits_for(assignment: dict, live: dict | None) -> str:
-    questions = _questions(assignment)
+    questions = store.unanswered(assignment)
     asked = f"Ciebie ({len(questions)})" if questions else ""
     # the session is stuck at it, whatever else it waits for
     if live and live["agent_status"] == "blocked":
@@ -107,7 +107,7 @@ def _rows(reg: dict, agents: list[dict], now: float) -> list[tuple[int, tuple[st
         finished = state in ("done", "failed")
         stage = "" if finished else assignment["stage"]
         dialog = bool(live) and live["agent_status"] == "blocked"
-        owner = dialog or state == "draft" or bool(_questions(assignment))
+        owner = dialog or state == "draft" or bool(store.unanswered(assignment))
         rows.append((2 if owner else 0 if finished else 1,
                      (f"{aid} {assignment['title']}", session, stage or STATE_NAMES[state],
                       _waits_for(assignment, live), _age(assignment["last_report"], now))))
@@ -133,11 +133,32 @@ def unadopted(reg: dict, agents: list[dict]) -> list[str]:
             for a in others if a.get("agent") == "claude" and a not in taken]
 
 
+def timing(assignment: dict, event: dict) -> str:
+    """For a `done` or `failed` that may not be about what was ordered last: a note saying so."""
+    if event["kind"] not in ("done", "failed"):
+        return ""
+    ordered = [m for m in assignment["messages"]
+               if m["kind"] in ("brief", "approval") and m["state"] != "dropped"]
+    if not ordered:
+        return ""
+    message = ordered[-1]
+    if message["state"] == "received":
+        earlier = event["seq"] < message.get("received_seq", 0)
+    else:
+        earlier = message["state"] == "queued" or event["time"] < (message.get("typed_at") or 0)
+        if not earlier:
+            return f" (message {message['n']} not acknowledged; check which work this is about)"
+    if earlier:
+        return f" (reported before message {message['n']} was acknowledged: about earlier work)"
+    return ""
+
+
 def full(aid: str, assignment: dict) -> str:
     """Everything recorded about one assignment."""
     report = assignment["last_report"]
     file = f" (file: {one_line(report['file'], EVENT_WIDTH)})" if report and report["file"] else ""
-    last = f"{report['kind']}: {verbatim(report['text'])}{file}" if report else "-"
+    last = (f"{report['kind']}{timing(assignment, report)}: {verbatim(report['text'])}{file}"
+            if report else "-")
     lines = [DATA_NOTE, f"{aid} {one_line(assignment['title'], EVENT_WIDTH)}",
              f"state: {assignment['state']}",
              f"project: {one_line(assignment['project'], EVENT_WIDTH) or '-'}",
@@ -162,17 +183,22 @@ def full(aid: str, assignment: dict) -> str:
     return "\n".join(lines)
 
 
-def _render(found: list[tuple[str, ...]]) -> str:
-    rows = [HEADERS] + [tuple(map(one_line, row, WIDTHS)) for row in found]
-    widths = [max(sum(map(_width, cell)) for cell in column) for column in zip(*rows)]
+def _cells(row: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(map(one_line, row, WIDTHS))
+
+
+def _render(cut: list[tuple[str, ...]]) -> str:
+    """The table of rows whose cells are already cut."""
+    rows = [HEADERS, *cut]
+    widths = [max(map(_columns, column)) for column in zip(*rows)]
     return "\n".join(
-        "  ".join(cell + " " * (width - sum(map(_width, cell)))
+        "  ".join(cell + " " * (width - _columns(cell))
                   for cell, width in zip(row, widths)).rstrip()
         for row in rows)
 
 
 def table(reg: dict, agents: list[dict], now: float) -> str:
-    return _render([row for _, row in _rows(reg, agents, now)])
+    return _render([_cells(row) for _, row in _rows(reg, agents, now)])
 
 
 def verbatim(text: str) -> str:
@@ -183,9 +209,10 @@ def verbatim(text: str) -> str:
 def _short_table(reg: dict, agents: list[dict], now: float) -> str:
     rows = _rows(reg, agents, now)
     drop_order = sorted(range(len(rows)), key=lambda i: (rows[i][0], -i))
+    cut = [_cells(row) for _, row in rows]
     dropped: set[int] = set()
     while True:
-        text = _render([row for i, (_, row) in enumerate(rows) if i not in dropped])
+        text = _render([row for i, row in enumerate(cut) if i not in dropped])
         if len(text) <= TABLE_LIMIT:
             break
         dropped.add(drop_order[len(dropped)])
@@ -199,7 +226,7 @@ def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
     questions, approvals, notes = [], [], []
     for aid, assignment in _open(reg).items():
         questions += [(q["seq"], (aid, f"{aid} question {q['seq']}: {verbatim(q['text'])}", True))
-                      for q in _questions(assignment)]
+                      for q in store.unanswered(assignment)]
         approvals += [(a["date"], (aid, f'{aid} {a["date"]}: "{verbatim(a["words"])}" '
                                         f'(covers: {verbatim(a["covers"])})', True))
                       for a in store.in_force(assignment)]
@@ -212,7 +239,9 @@ def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
         # the owner's own words are kept whole and on a line of their own
         said = verbatim(event["text"]) if event["kind"] == "answer" \
             else one_line(event["text"], EVENT_WIDTH)
-        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}: {said}{file}",
+        assignment = reg["assignments"].get(event["aid"])
+        about = timing(assignment, event) if assignment else ""
+        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}{about}: {said}{file}",
                        event["kind"] in store.WAKE_KINDS))
     by_age = {name: [item for _, item in sorted(found, key=lambda pair: pair[0])]
               for name, found in (("questions", questions), ("approvals", approvals),

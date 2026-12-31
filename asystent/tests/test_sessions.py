@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeHerdr, composer_screen
+import helpers
+from helpers import RULE, HerdrCase, composer_screen
 
 import deliver
 import herdr_api
@@ -20,7 +19,6 @@ import view
 import waiter
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-RULE = "─" * 60
 EMPTY = composer_screen()
 
 
@@ -36,31 +34,19 @@ def question(second: str = "Nie") -> str:
 
 def agent(pane_id="w1:p1", session="s1", name="docs", status="idle", kind="claude",
           seq=3, focused=False):
-    found = {"agent": kind, "pane_id": pane_id, "name": name,
-             "agent_status": status, "focused": focused}
-    if seq is not None:
-        found["state_change_seq"] = seq
-    if session:
-        found["agent_session"] = {"value": session}
-    return found
+    found = helpers.agent(pane_id, session, status, agent=kind, state_change_seq=seq,
+                          focused=focused)
+    return {**found, "name": name}  # some cases read it back, also when there is none
 
 
-class Case(unittest.TestCase):
+class Case(HerdrCase):
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.project = tmp.name
-        self.home = os.path.join(tmp.name, "state")
+        super().setUp()
+        self.project = str(self.temp_dir())
+        self.home = os.path.join(self.project, "state")
         self.patch(mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": self.home}))
-        self.patch(mock.patch.object(herdr_api, "subprocess", mock.Mock(
-            run=self.herdr.run, TimeoutExpired=subprocess.TimeoutExpired)))
+        self.patch(self.herdr.in_process())
         self.patch(mock.patch.object(deliver, "sleep", lambda _: None))
-
-    def patch(self, patcher):
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def new(self, title="eksport", approved=True, brief=True) -> str:
         aid = store.new_assignment(title, self.project, "zrób to")
@@ -82,12 +68,6 @@ class Case(unittest.TestCase):
 
     def tie(self, aid, **fields):
         store.update(lambda reg: reg["assignments"][aid].update(fields))
-
-    def assignment(self, aid="A1") -> dict:
-        return store.load()["assignments"][aid]
-
-    def calls(self, *prefix) -> list:
-        return [c for c in self.herdr.calls() if c[:len(prefix)] == list(prefix)]
 
     def refused(self, fn, *args, says=""):
         with self.assertRaises(sessions.Refused) as caught:

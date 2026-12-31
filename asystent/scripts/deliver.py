@@ -190,7 +190,8 @@ def _deliver(aid: str, session_id: str) -> str:
     except herdr_api.HerdrError:
         held = "held:unknown"
     # the approval can be withdrawn while herdr answers, so this is looked at last
-    if any(m["n"] == n and _withdrawn(m) for m in store.messages(aid)):
+    found_now = store.messages(aid)
+    if any(m["n"] == n and (_withdrawn(m) or store.overtaken(m, found_now)) for m in found_now):
         held = "nothing"
     if held:
         _move(aid, n, "sending", state="queued")
@@ -269,8 +270,8 @@ def _settle(target: dict, line: str, enters: int) -> str:
 
 
 def _withdrawn(message: dict) -> bool:
-    """Whether the owner has taken back the approval this message carries."""
-    return "withdrawn" in message.get("approval", {})
+    """Whether the owner has taken back this message, or the approval it carries."""
+    return "withdrawn" in message or "withdrawn" in message.get("approval", {})
 
 
 def _move(aid: str, n: int, was: str, **fields) -> bool:
@@ -280,8 +281,13 @@ def _move(aid: str, n: int, was: str, **fields) -> bool:
             if message["n"] == n and message["state"] == was:
                 message.update(fields)
                 # put back by a delivery, it must not wait to be typed again
-                if message["state"] == "queued" and _withdrawn(message):
-                    message["state"] = "dropped"
+                if message["state"] == "queued":
+                    if store.overtaken(message, reg["assignments"][aid]["messages"]):
+                        message.update(state="dropped", overtaken=max(
+                            m["n"] for m in reg["assignments"][aid]["messages"]
+                            if m["kind"] == "brief" and m["state"] != "dropped"))
+                    elif _withdrawn(message):
+                        message["state"] = "dropped"
                 return True
         return False
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import select
+import shlex
 import sys
 import termios
 import time
@@ -144,21 +145,30 @@ def approve(args) -> None:
     assignment = _assignment(args.aid)
     store.approve(args.aid, args.words, args.covers)
     print(f"Approval recorded for {args.aid}.")
-    running = assignment["pane_id"] and not assignment.get("left_tab")
-    if assignment["adopted"] or running:
-        title = view.one_line(assignment["title"], view.EVENT_WIDTH)
-        message = store.add_message(args.aid, "approval",
-                                    APPROVAL.format(aid=args.aid, title=title))
+    briefs = [m["state"] for m in assignment["messages"]
+              if m["kind"] == "brief" and m["state"] != "dropped"]
+    # with no brief yet, the one written next carries it: a message too would order it twice
+    if not briefs:
+        if assignment["adopted"] or assignment["pane_id"] and not assignment.get("left_tab"):
+            print(f"Nothing was typed: `brief {args.aid}` carries it to the session.")
+        return
+    title = view.one_line(assignment["title"], view.EVENT_WIDTH)
+    message = store.add_message(args.aid, "approval", APPROVAL.format(aid=args.aid, title=title))
+    if assignment["pane_id"] or briefs != ["queued"]:
         _deliver(args.aid, message["n"])
-    elif any(m["kind"] == "brief" and m["state"] == "queued" for m in assignment["messages"]):
-        print("The queued brief carries the earlier approval only; for this one to be typed, "
-              "run `approve` again after `open`.")
+    else:
+        print(f"message {args.aid}/{message['n']} queued behind the brief; it is typed after it, "
+              "once the session is open.")
 
 
 def brief(args) -> None:
     _assignment(args.aid)
     message = store.add_message(args.aid, "brief", _text(args))
     print(f"Wrote {message['path']}")
+    for found in store.messages(args.aid):
+        if found.get("overtaken") == message["n"]:
+            print(f"message {args.aid}/{found['n']} (approval) dropped: this brief carries "
+                  "the approval.")
     print(f"message {args.aid}/{message['n']} queued; `open` types it, "
           "or the waiter does when the session is already there.")
 
@@ -190,14 +200,28 @@ def rebind(args) -> None:
 
 def send(args) -> None:
     _assignment(args.aid)
-    text = _text(args)
+    closing_only = args.text is None and args.file is None
+    if closing_only and args.answers is None:
+        raise role.Refused("send needs --text or --file; --answers alone closes a question")
+    text = None if closing_only else _text(args)
     if args.answers is not None \
             and args.answers not in (q["seq"] for q in store.open_questions(args.aid)):
         raise role.Refused(f"{args.aid} has no open question {args.answers}")
+    if closing_only:
+        store.answer_question(args.aid, args.answers)
+        store.note(args.aid, "decision", f"question #{args.answers} closed without a message")
+        print(f"Question #{args.answers} of {args.aid} closed; nothing was typed.")
+        return
     message = store.add_message(args.aid, "message", text)
     if args.answers is not None:
         store.answer_question(args.aid, args.answers)
     _deliver(args.aid, message["n"])
+    if args.answers is None:
+        for question in store.open_questions(args.aid):
+            closing = f"{shlex.quote(str(role.launcher()))} send {args.aid} --answers {question['seq']}"
+            print(f"{args.aid} still has open question #{question['seq']}. If your text has just "
+                  f"answered it, close it, typing nothing: `{closing}`. A question kept for the "
+                  "owner is closed only with the owner's answer.")
 
 
 def note(args) -> None:
@@ -230,6 +254,7 @@ def _named(aid: str, found: list[dict]) -> str:
 
 def drop(args) -> None:
     name = f"message {args.aid}/{args.n}"
+    gone = {m["n"] for m in store.messages(args.aid) if m["state"] == "dropped"}
     try:
         message, dropped, typed = store.drop_message(args.aid, args.n)
     except store.StoreError:
@@ -246,6 +271,13 @@ def drop(args) -> None:
     if message["kind"] == "brief":
         print("The approval it carried stays recorded and in force; "
               f"`withdraw {args.aid}` withdraws it.")
+        if dropped:
+            print(f"Dropped with it, with no brief left to follow: {_named(args.aid, dropped)}; "
+                  "the next brief carries the approval.")
+        restored = [m for m in store.messages(args.aid)
+                    if m["n"] in gone and m["state"] == "queued"]
+        if restored:
+            print(f"Waits again, to be typed: {_named(args.aid, restored)}.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")
@@ -263,7 +295,7 @@ def withdraw(args) -> None:
     dropped, typed = store.withdraw(args.aid)
     print(f"{args.aid} has no approval in force now.")
     if dropped:
-        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
+        print(f"Dropped every waiting message that orders work, never typed: {_named(args.aid, dropped)}.")
     if typed:
         print(f"Typed or being typed: {_named(args.aid, typed)}. `send` the session: stop, "
               "change nothing more, then report `failed` with what is left behind.")
@@ -272,9 +304,7 @@ def withdraw(args) -> None:
 
 
 def close(args) -> None:
-    dropped = [f"message {args.aid}/{m['n']} ({m['kind']})"
-               for m in store.messages(args.aid) if m["state"] == "queued"]
-    store.close_assignment(args.aid)
+    dropped = store.close_assignment(args.aid)
     pane_id = store.load()["assignments"][args.aid]["pane_id"]
     if pane_id:
         try:
@@ -283,7 +313,7 @@ def close(args) -> None:
             pass  # the pane is often gone by now
     print(f"{args.aid} closed.")
     if dropped:
-        print(f"Dropped, never typed: {', '.join(dropped)}.")
+        print(f"Dropped, never typed: {_named(args.aid, dropped)}.")
 
 
 def dialog(args) -> None:
@@ -311,11 +341,10 @@ def answer(args) -> None:
 
 def notify(args) -> None:
     reg = store.load()
-    if args.aid not in reg["assignments"]:
-        raise role.Refused(f"unknown assignment: {args.aid}")
+    assignment = sessions.known_assignment(reg, args.aid)
     if not notifier.can_run():
         raise role.Refused(NO_NOTIFICATIONS)
-    title = view.one_line(reg["assignments"][args.aid]["title"], STAGE_WIDTH)
+    title = view.one_line(assignment["title"], STAGE_WIDTH)
     # a slot of its own: the end of the assistant's turn would replace it
     notifier.show(f"Asystent: {args.aid} {title}", args.text,
                   reg["assistant"]["session_id"], f"notify {args.aid}")
@@ -323,10 +352,7 @@ def notify(args) -> None:
 
 
 def report(args) -> None:
-    reg = store.load()
-    assignment = reg["assignments"].get(args.aid)
-    if assignment is None:
-        raise role.Refused(f"unknown assignment: {args.aid}")
+    assignment = sessions.known_assignment(store.load(), args.aid)
     if len(args.text) > REPORT_LIMIT:
         raise role.Refused(f"the text is over {REPORT_LIMIT} characters: "
                            "put the rest in a file and pass --file")
@@ -363,8 +389,11 @@ def report(args) -> None:
         # its own kind: it wakes the assistant and applies to nothing
         kind, text = "unexpected", f"(unexpected pane {pane_id or 'none'}) {kind}: {text}"
     seq = store.add_event(args.aid, kind, text, file=file, pane=pane_id)
-    if expected and args.message is not None:
-        store.set_message(args.aid, args.message, state="received")
+    if expected and args.message is not None \
+            and any(m["n"] == args.message and m["state"] != "received"
+                    for m in assignment["messages"]):
+        # where in the log it was acknowledged: a `done` before that is about earlier work
+        store.set_message(args.aid, args.message, state="received", received_seq=seq)
     print(f"Recorded #{seq} for {args.aid}."
           + ("" if expected else " Marked: unexpected pane, so it changes nothing.")
           + (f" {args.aid} is closed." if assignment["state"] == "closed" else ""))
@@ -406,10 +435,7 @@ def _tell_if_unwatched(aid: str) -> None:
 
 
 def show(args) -> None:
-    assignment = store.load()["assignments"].get(args.aid)
-    if assignment is None:
-        raise role.Refused(f"unknown assignment: {args.aid}")
-    print(view.full(args.aid, assignment))
+    print(view.full(args.aid, sessions.known_assignment(store.load(), args.aid)))
 
 
 def focus(args) -> None:

@@ -2,29 +2,65 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-SCRIPTS = os.path.abspath(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
-)
+PLUGIN = Path(__file__).resolve().parent.parent
+SCRIPTS = str(PLUGIN / "scripts")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
+
+import herdr_api  # noqa: E402
+import store  # noqa: E402
+
+RULE = "─" * 60
 
 
 def composer_screen(typed: str = "") -> str:
     """A composer holding `typed`, wrapped as the terminal wraps it."""
-    rule = "─" * 60
     chunks = [typed[i:i + 50] for i in range(0, len(typed), 50)] or [""]
     rows = [f"❯\u00a0{chunks[0]}", *(f"  {chunk}" for chunk in chunks[1:])]
-    return "\n".join([rule, *rows, rule, "  ⏵⏵ auto mode on"]) + "\n"
+    return "\n".join([RULE, *rows, RULE, "  ⏵⏵ auto mode on"]) + "\n"
+
+
+def agent(pane_id="w1:p1", session="s1", status="idle", **fields) -> dict:
+    """A Claude as `herdr agent list` shows it; a field given as None is left out."""
+    found = {"agent": "claude", "pane_id": pane_id, "agent_status": status, **fields}
+    if session:
+        found["agent_session"] = {"value": session}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+class Case(unittest.TestCase):
+    def patch(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def temp_dir(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name)
+
+    def assignment(self, aid="A1") -> dict:
+        return store.load()["assignments"][aid]
+
+
+class HerdrCase(Case):
+    """With a fake herdr in `self.herdr`; the code under test still has to be pointed at it."""
+
+    def setUp(self):
+        self.herdr = FakeHerdr()
+        self.addCleanup(self.herdr.close)
+
+    def calls(self, *prefix) -> list:
+        return [c for c in self.herdr.calls() if c[:len(prefix)] == list(prefix)]
 
 
 STUB = r'''
@@ -45,9 +81,10 @@ def finish(result=None, error=None, text=""):
 
 with open(root / "lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    # after the read: a test that sees the call logged may change the state for the next one
     with open(root / "calls.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps(args) + "\n")
-    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     for reply in reversed(state["replies"]):
         if args[: len(reply["prefix"])] == reply["prefix"]:
             finish(reply["result"], reply["error"], reply["text"])
@@ -93,6 +130,7 @@ with open(root / "lock", "w") as lock:
 '''
 
 
+_STUB_CODE = compile(STUB, "herdr", "exec")
 _IN_PROCESS = threading.Lock()
 
 
@@ -150,10 +188,15 @@ class FakeHerdr:
         with _IN_PROCESS, mock.patch.object(sys, "argv", command), \
                 redirect_stdout(out), redirect_stderr(err):
             try:
-                exec(compile(STUB, command[0], "exec"), {"__file__": command[0]})
+                exec(_STUB_CODE, {"__file__": command[0]})
             except SystemExit as stop:
                 code = stop.code
         return subprocess.CompletedProcess(command, code, out.getvalue(), err.getvalue())
+
+    def in_process(self):
+        """A patcher that answers herdr calls in here, sparing a process for each."""
+        return mock.patch.object(herdr_api, "subprocess", mock.Mock(
+            run=self.run, TimeoutExpired=subprocess.TimeoutExpired))
 
     def set_agents(self, agents):
         self._set("agents", agents)

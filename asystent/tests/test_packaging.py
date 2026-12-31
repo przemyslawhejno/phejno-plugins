@@ -6,12 +6,11 @@ import re
 import unittest
 from pathlib import Path
 
-from helpers import SCRIPTS
+from helpers import PLUGIN, SCRIPTS
 
 import asystent
 import waiter
 
-PLUGIN = Path(__file__).resolve().parent.parent
 ROOT = PLUGIN.parent
 DESC = (
     "One Claude Code session in herdr as your assistant: it delegates work to other sessions, "

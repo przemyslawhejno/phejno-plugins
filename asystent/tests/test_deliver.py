@@ -4,17 +4,17 @@ import itertools
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
+from functools import partial
 from unittest import mock
 
-from helpers import SCRIPTS, FakeHerdr, composer_screen as screen
+import helpers
+from helpers import RULE, SCRIPTS, HerdrCase, composer_screen as screen
 
 import deliver
 import herdr_api
 import store
 
-RULE = "─" * 60
 EMPTY = screen()
 DRAFT = screen("mój szkic")
 CUT = (" [Cut: the missing part may limit this approval. Read the whole file before doing "
@@ -22,31 +22,21 @@ CUT = (" [Cut: the missing part may limit this approval. Read the whole file bef
 DIALOG = "\n".join([RULE, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]) + "\n"
 
 
-def agent(pane_id="w1:p1", session="s1", name="docs", status="idle", focused=False):
-    found = {"agent": "claude", "pane_id": pane_id, "name": name,
-             "agent_status": status, "focused": focused}
-    if session:
-        found["agent_session"] = {"value": session}
-    return found
+agent = partial(helpers.agent, name="docs", focused=False)
 
 
-class DeliverCase(unittest.TestCase):
+class DeliverCase(HerdrCase):
     def setUp(self):
-        self.herdr = FakeHerdr()
-        self.addCleanup(self.herdr.close)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.patch(mock.patch.dict(os.environ, {**self.herdr.env, "ASYSTENT_HOME": tmp.name}))
+        super().setUp()
+        self.patch(mock.patch.dict(
+            os.environ, {**self.herdr.env, "ASYSTENT_HOME": str(self.temp_dir())}))
+        self.patch(self.herdr.in_process())
         self.clock = 1_000_000.0
         self.patch(mock.patch.object(store, "now", lambda: self.clock))
         self.pauses = []
         self.patch(mock.patch.object(deliver, "sleep", self.pauses.append))
         self.herdr.set_agents([agent()])
         self.herdr.set_screen("w1:p1", EMPTY)
-
-    def patch(self, patcher):
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def new(self, session="s1", pane_id="w1:p1", name="docs", use_tech_lead=False) -> str:
         aid = store.new_assignment("Tytuł", "/repo", "zrób to", use_tech_lead)
@@ -58,9 +48,6 @@ class DeliverCase(unittest.TestCase):
         aid = self.new(**assignment)
         store.add_message(aid, kind, "treść")
         return aid
-
-    def assignment(self, aid="A1") -> dict:
-        return store.load()["assignments"][aid]
 
     def states(self, aid="A1") -> list:
         return [m["state"] for m in store.messages(aid)]
@@ -170,6 +157,37 @@ class DoorbellTest(DeliverCase):
         with self.assertRaises(store.StoreError):
             deliver.flush(aid)
         self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
+
+
+# `deliver.flush` whose first pause between the composer reads lasts until `argv[4]` processes
+# have asked for a typing lock, so they are sure to overlap there
+FLUSH = """
+import fcntl, sys, time, types
+sys.path.insert(0, sys.argv[1])
+import deliver
+asked, everyone = sys.argv[3], int(sys.argv[4])
+
+
+def flock(*args):
+    with open(asked, "a") as out:
+        out.write("x")
+    fcntl.flock(*args)
+
+
+def pause(_):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with open(asked, "a+") as seen:
+            seen.seek(0)
+            if len(seen.read()) >= everyone:
+                return
+        time.sleep(0.01)
+
+
+deliver.fcntl = types.SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX)
+deliver.sleep = pause
+print(deliver.flush(sys.argv[2]))
+"""
 
 
 class FlushTest(DeliverCase):
@@ -288,7 +306,7 @@ class FlushTest(DeliverCase):
             self.assertEqual(deliver.flush(aid), "held:changed")
         self.assertEqual((self.typed(), self.states()), ([], ["queued"]))
 
-    def test_a_message_taken_back_is_neither_typed_nor_overdue(self):
+    def test_a_dropped_message_is_passed_over_and_never_overdue(self):
         aid = self.queued()
         store.add_message(aid, "message", "druga")
         store.drop_message(aid, 1)
@@ -387,6 +405,45 @@ class FlushTest(DeliverCase):
         self.assertEqual(deliver.overdue(self.clock + 3600), [])
         self.assertEqual(self.typed(), [])
 
+    def test_an_approval_overtaken_by_a_brief_after_the_claim_is_never_typed(self):
+        read = herdr_api.screen
+        for case, frame in {"the recheck holds it": DRAFT, "it lets it pass": EMPTY}.items():
+            with self.subTest(case):
+                aid = store.new_assignment("eksport", "/repo", "zrób")
+                store.update(lambda reg: reg["assignments"][aid].update(
+                    session_id=f"s-{aid}", pane_id="w1:p1"))
+                store.approve(aid, "tak", "to")
+                store.add_message(aid, "approval", "x")
+                self.herdr.set_agents([agent("w1:p1", f"s-{aid}")])
+                self.herdr.set_screen("w1:p1", EMPTY)
+                reads = []
+
+                def overtake(*args, **kwargs):
+                    reads.append(1)
+                    if len(reads) == 3:  # after the claim
+                        store.add_message(aid, "brief", "y")
+                        self.herdr.set_screen("w1:p1", frame)
+                    return read(*args, **kwargs)
+
+                before = len(self.typed())
+                with mock.patch.object(herdr_api, "screen", overtake):
+                    self.assertEqual(deliver.flush(aid), "nothing")
+                self.assertEqual([m["state"] for m in store.messages(aid)], ["dropped", "queued"])
+                self.assertEqual(len(self.typed()), before)
+
+    def test_an_approval_a_delivery_put_back_as_overtaken_waits_again_without_that_brief(self):
+        aid = store.new_assignment("eksport", "/repo", "zrób")
+        store.approve(aid, "tak", "to")
+        store.add_message(aid, "brief", "x")
+        store.set_message(aid, 1, state="sent")
+        store.add_message(aid, "approval", "x")
+        store.set_message(aid, 2, state="sending")
+        store.add_message(aid, "brief", "y")
+        deliver._move(aid, 2, "sending", state="queued")
+        self.assertEqual(store.messages(aid)[1]["state"], "dropped")
+        store.drop_message(aid, 3)
+        self.assertEqual(store.messages(aid)[1]["state"], "queued")
+
     def test_an_approval_withdrawn_after_the_claim_is_never_typed(self):
         read = herdr_api.screen
 
@@ -422,12 +479,41 @@ class FlushTest(DeliverCase):
         # the brief was in `sending`, so whether it gets typed could not yet be told
         self.assertEqual(typed, [[1]] * len(cases))
 
+    def test_a_message_claimed_while_approvals_are_withdrawn_is_never_typed(self):
+        read = herdr_api.screen
+
+        def blocked(*_, **__):
+            store.withdraw(aid)
+            raise herdr_api.HerdrError("agent_blocked")
+
+        cases = {"the recheck holds it": DRAFT, "the recheck lets it pass": EMPTY,
+                 "herdr refuses it": None}
+        for case, frame in cases.items():
+            with self.subTest(case):
+                self.herdr.set_screen("w1:p1", EMPTY)
+                aid = self.queued()
+                before = len(self.typed())
+
+                def screen_read(pane_id):
+                    if frame is None or self.states(aid) != ["sending"]:
+                        return read(pane_id)
+                    store.withdraw(aid)
+                    return frame
+
+                with mock.patch.object(herdr_api, "screen", screen_read), mock.patch.object(
+                        herdr_api, "prompt", blocked if frame is None else herdr_api.prompt):
+                    deliver.flush(aid)
+                self.assertEqual((self.states(aid), len(self.typed())), (["dropped"], before))
+                # what is sent after the withdrawal still goes out
+                store.add_message(aid, "message", "stop")
+                self.assertEqual(deliver.flush(aid), "sent")
+
     def flush_at_once(self, *aids) -> list:
-        """One process per assignment id, their composer checks overlapping."""
-        flush = ("import sys, time; sys.path.insert(0, sys.argv[1]); import deliver; "
-                 "deliver.sleep = lambda _: time.sleep(0.5); print(deliver.flush(sys.argv[2]))")
-        running = [subprocess.Popen([sys.executable, "-c", flush, SCRIPTS, aid],
-                                    stdout=subprocess.PIPE, encoding="utf-8") for aid in aids]
+        """One process per assignment id; none types until all have asked for the lock."""
+        asked = str(self.temp_dir() / "asked")
+        running = [subprocess.Popen(
+            [sys.executable, "-c", FLUSH, SCRIPTS, aid, asked, str(len(aids))],
+            stdout=subprocess.PIPE, encoding="utf-8") for aid in aids]
         return sorted(process.communicate(timeout=30)[0].strip() for process in running)
 
     def test_two_processes_type_once(self):

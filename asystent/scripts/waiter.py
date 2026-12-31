@@ -130,8 +130,7 @@ def _typed(assignment: dict) -> float:
 
 def _quiet_for(reg: dict, assignment: dict, found: dict, now: float) -> float:
     """How long the session has been stopped without a word that explains it."""
-    if (found.get("agent_status") not in STOPPED
-            or any(q["answered_at"] is None for q in assignment["questions"])):
+    if found.get("agent_status") not in STOPPED or store.unanswered(assignment):
         return 0
     report = assignment["last_report"]
     typed = _typed(assignment)
@@ -375,17 +374,21 @@ class _Waiter:
 
 
 def _text(reg: dict, events: list[dict]) -> str:
+    # A model that gets this mid-turn must not take it for part of a command's output.
     lines = [f"asystent: act on each event below, then acknowledge with `ack {events[-1]['seq']}`. "
-             f"{view.DATA_NOTE}"]
+             "This is a wake-up from the plugin's Stop hook, also in the middle of a turn; an "
+             f"assignment you do not remember is read with `asystent show <aid>`. {view.DATA_NOTE}"]
     for event in events:
+        about = ""
         if event["aid"]:
             assignment = reg["assignments"][event["aid"]]
+            about = view.timing(assignment, event)
             session = assignment["agent"] or assignment["session_id"] or "-"
             source = f"{event['aid']} session {view.one_line(session, SESSION_TEXT)}"
         else:
             source = f"pane {event['pane']}"
         file = f" (file: {view.one_line(event['file'], SESSION_TEXT)})" if event["file"] else ""
-        lines.append(f"#{event['seq']} {source} {event['kind']}: "
+        lines.append(f"#{event['seq']} {source} {event['kind']}{about}: "
                      f"{view.one_line(event['text'], SESSION_TEXT)}{file}")
     return "\n".join(lines)
 
