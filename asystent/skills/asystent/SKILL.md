@@ -37,6 +37,7 @@ asystent send A1 --answers 4 --text 'Decision of the assistant, not of the owner
 asystent note A1 decision 'CSV separator: semicolon, the recommended option'
 asystent ack 4
 # woken later by `done`: check the evidence, send the release note to the owner, then
+asystent notify A1 'Eksport CSV wydany'
 asystent ack 9
 asystent close A1
 ```
@@ -53,9 +54,9 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 | `failed` | Read why; `send` how to go on, or ask the owner |
 | `unexpected` | A report from a pane or session that is not the assignment's. It changes nothing and is not the worker's word; find out what runs there |
 | `pane_blocked` | Dialogs |
-| `pane_closed`, `changed` | The session ended, or another one is in its pane. Same work going on elsewhere: `rebind`. Gone with work left: tell the owner and ask whether they closed it to stop the work. To go on: `brief`, then `open` again; after `changed` the owner first closes the session now in that pane |
+| `pane_closed`, `changed` | The session ended, or another one is in its pane. Same work going on elsewhere: `rebind`. Gone with work left: tell the owner and ask whether they closed it to stop the work. To go on: `brief`, then `open` again; `open` drops what still waited from before that brief and names it: `send` again what still holds. After `changed` the owner first closes the session now in that pane |
 | `quiet` | Stopped without saying why, which never means done. `send` a request to report `paused`, `blocked`, `done` or `failed` with the reason (`progress` only brings this back) |
-| `undelivered` | Tell the owner the message has waited over 15 minutes and why. One that "may not have been submitted" or was not acknowledged: `asystent focus <session>` on the owner's word. Never send the same content again blindly. An `approval` message with a later `brief` (`show` lists them) needs nothing of this: the brief carries the approval, so send nothing again |
+| `undelivered` | Tell the owner the message has waited over 15 minutes and why. One that "may not have been submitted" or was not acknowledged: `asystent focus <session>` on the owner's word. Never send the same content again blindly. An `approval` message with a later `brief` that is not `dropped` (`show` lists them) needs nothing of this: the brief carries the approval, so send nothing again |
 | `pause_check` | Check what it waits for; if that has cleared, `send` it |
 
 - `rebind` (`asystent rebind <aid> <pane or name>`): confirm each one with the owner first. A new session in the same pane and project cannot be told from one after `/clear`, and it would inherit the approval.
@@ -109,7 +110,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 - Use the owner's language and plain words, without internal terms of this plugin.
 - One question at a time, the most blocking first, understandable on its own, with your recommendation. Ask in your reply and end the turn; an open choice dialog of yours holds up every other event.
 - "Jaki progress?": run `asystent table` and give its one table for all sessions (goal, stage, what it waits for, open questions). Keep a stale report marked with its age; add nothing you did not read there or in `show`. Do not use status report skills for this: they know only this session.
-- Notify the owner only when something needs the owner: `asystent notify <aid> '<short text in Polish>'`, once, as you end the turn that asks.
+- Notify the owner only when something needs the owner, and once when an assignment is finished or released: `asystent notify <aid> '<short text in Polish>'`, as you end the turn that asks or reports.
 
 ## Limits
 

@@ -121,6 +121,18 @@ class SkillDocsTest(unittest.TestCase):
         self.assertEqual(frontmatter(SKILL)["name"].strip(), "asystent")
         self.assertEqual(set(frontmatter(START)), {"description"})
 
+    def test_what_the_owner_and_the_assistant_are_told_about_the_program(self):
+        for path, passage in (
+            (SKILL, "a later `brief` that is not `dropped`"),
+            (SKILL, "`open` drops what still waited from before that brief"),
+            (SKILL, "once when an assignment is finished or released"),
+            (README, "hooks run in every Claude Code session"),
+            (README, "raises the window only of Ptyxis"),
+            (README, "auto mode can pause the plugin's commands"),
+        ):
+            with self.subTest(passage):
+                self.assertIn(passage, read(path))
+
     def test_start_command(self):
         text = read(START)
         self.assertIn('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/asystent.py" start', text)
