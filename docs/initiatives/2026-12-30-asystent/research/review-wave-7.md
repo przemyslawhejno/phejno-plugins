@@ -47,3 +47,32 @@ Read only; nothing was run.
 - Important 4: not in this round; the coordinator's full run at the checkpoint.
 - Minor, all 7 ADDRESSED: `withdraw`, `midturn`, `adopt` baseline, `techlead` notes, `question`, the `deliver.py` limit comment, `rig.py` folder order.
 - New Critical or Important breakage in the diff: none found. `question`, `withdraw`, `midturn`, `adopt` and `techlead` were changed and have not been run since, so the full run has to cover them.
+
+## Task 11, scoped re-review of fix rounds 2 and 3 (dc1b603..96f9936): CHANGES_REQUIRED
+
+Read only; no scenario, test or herdr command was run.
+
+1. `approve`: **Important**, `asystent/scripts/commands.py:149-156`. With a brief queued for a session that is already open or adopted (trust prompt, draft, focused tab), a second or changed approval is now only recorded. Before this diff the `adopted or running` branch came first and queued an approval message behind the brief, which the waiter delivered. Now delivery depends on the assistant remembering "run `approve` again once it is typed": no event tells it when the brief was typed. The queued brief still carries the old approval. `test_an_approval_that_the_queued_brief_does_not_carry_is_said_so` covers only a never-opened assignment. Fix: print the remedy that works at once, "`drop <aid> <n>`, then `brief` again: the new brief carries this approval" (as `SKILL.md` says for changed requirements), or queue the approval behind the queued brief when the session runs. Test the opened case. No double send, no false "delivered" and no change to `withdraw` or `drop` found.
+2. `send --answers` alone: **Minor**, `commands.py:199-203` and `:208-213`. The hint is printed for every open question, the owner's too, and closing this way types nothing and records nothing. A model that follows the hint wrongly removes the question from "Open questions". It is conditional ("If this answered it"), and the stopped worker then raises `quiet` after 10 minutes. Fix: say "only if that message carried the answer" and record a note on closing.
+3. `done`/`failed` mark: OK, no way found to set a real `done` aside for good or to pass a marked old one as new. **Minor**, `asystent/scripts/view.py:136-150`: the mark is computed against the latest message at read time, so a `send` made after a real `done` arrived (answer to a `question` in the same wake) marks it "about earlier work". It recovers through the new message's `received` and then `quiet` or `undelivered`, at least 10 minutes late. Acceptable as it is; a fix must still mark a `done` from just before a brief was queued.
+4. Wake text and `SKILL.md`: OK. The data note still ends the header, session text stays on one line after the colon, and the mark stands before the colon.
+5. Scenarios: OK, none loosened. `adopt` is stricter, the fake worker's claim is now real, and the denial wording changes only the FAIL reason.
+
+## Task 11, scoped re-review of fix round 4 (96f9936..65007cb): APPROVED
+
+Read only; nothing was run. No live run reached this code.
+
+- Important (`approve` with a queued brief): ADDRESSED. The approval is queued behind the brief and typed after it, per the ruling.
+- Minor (`send --answers`): ADDRESSED. The hint keeps owner questions open and closing leaves a note.
+- Minor (mark after a later `send`): ADDRESSED. Only a brief or an approval sets it.
+- Checked in the three rules, none found: an approval typed before its brief, a withdrawn one coming back (restore requires it in force), or a double send other than a claim that passed its last check before the newer brief was written.
+- New, **Minor**, `asystent/scripts/store.py` `_without_brief`: an approval can stay in force and never be typed. Brief 1 sent; `approve` queues message 2; `brief` (3) drops it with `overtaken=3`; a second `brief` (4) leaves that stamp; `drop` 3 (still overtaken by 4), then `drop` 4 (stamp is 3, not 4): nothing restores message 2, and `drop` says nothing. A further `brief` would carry it, which is the usual next step. Fix: restore every dropped message that has `overtaken`, is in force and is not overtaken any more, without comparing the stamp with `n`; say in `drop` that it waits again.
+- Tests: they cover queueing and order (opened, adopted, not opened), a new brief dropping the queued approval, restoring it, the only brief dropped, withdraw, and a brief written after the delivery claim (both outcomes of the recheck). Not covered: two newer briefs dropped (the case above), restore of a message dropped by `_move`, and restore refused for a withdrawn approval.
+
+## Task 11, scoped re-review of fix round 5 (65007cb..eca88c6): APPROVED
+
+Read only; nothing was run.
+
+- Minor (`_without_brief`): ADDRESSED. The stamp is no longer compared with `n`, and `drop` says which message waits again.
+- The two missed tests (restore after a `_move` drop, no restore of a withdrawn approval): ADDRESSED. The two-briefs case is covered too.
+- New Critical or Important breakage in this diff: none found.
