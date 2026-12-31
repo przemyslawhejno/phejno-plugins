@@ -343,9 +343,6 @@ def set_message(aid: str, n: int, **fields) -> None:
         for message in _assignment(reg, aid)["messages"]:
             if message["n"] == n:
                 message.update(fields)
-                # a delivery that could not type it puts it back; not if withdrawn meanwhile
-                if message["state"] == "queued" and "withdrawn" in message.get("approval", {}):
-                    message["state"] = "dropped"
                 return
         raise StoreError(f"{aid} has no message {n}")
 

@@ -355,6 +355,36 @@ class FlushTest(DeliverCase):
         self.assertEqual(deliver.overdue(self.clock + 3600), [])
         self.assertEqual(self.typed(), [])
 
+    def test_an_approval_withdrawn_after_the_claim_is_never_typed(self):
+        read = herdr_api.screen
+
+        def blocked(*_, **__):
+            store.drop_message(aid, 2)
+            raise herdr_api.HerdrError("agent_blocked")
+
+        # what the recheck reads, or herdr refusing the prompt itself
+        cases = {"the recheck holds it": DRAFT, "the recheck lets it pass": EMPTY,
+                 "herdr refuses it": None}
+        for case, frame in cases.items():
+            with self.subTest(case):
+                aid = self.new()
+                store.approve(aid, "rób", "eksport")
+                store.add_message(aid, "brief", "a")
+                store.add_message(aid, "approval", "b")
+
+                def screen_read(pane_id):
+                    if frame is None or self.states(aid)[0] != "sending":
+                        return read(pane_id)
+                    store.drop_message(aid, 2)
+                    return frame
+
+                with mock.patch.object(herdr_api, "screen", screen_read), mock.patch.object(
+                        herdr_api, "prompt", blocked if frame is None else herdr_api.prompt):
+                    deliver.flush(aid)
+                self.assertEqual(self.states(aid), ["dropped", "dropped"])
+                self.assertEqual(deliver.flush(aid), "nothing")
+                self.assertEqual(self.typed(), [])
+
     def flush_at_once(self, *aids) -> list:
         """One process per assignment id, their composer checks overlapping."""
         flush = ("import sys, time; sys.path.insert(0, sys.argv[1]); import deliver; "

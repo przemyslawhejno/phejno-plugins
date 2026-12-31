@@ -166,16 +166,6 @@ class RegisterTest(StoreTest):
                 store.drop_message("A1", n)
         self.assertEqual(["dropped", "sending"], [m["state"] for m in store.messages("A1")])
 
-    def test_a_message_put_back_after_its_approval_was_withdrawn_is_dropped(self):
-        self.new()
-        store.approve("A1", "rób", "eksport")
-        store.add_message("A1", "brief", "a")
-        store.add_message("A1", "approval", "b")
-        store.set_message("A1", 1, state="sending")
-        store.drop_message("A1", 2)
-        store.set_message("A1", 1, state="queued")  # herdr refused it before typing
-        self.assertEqual(["dropped", "dropped"], [m["state"] for m in store.messages("A1")])
-
     def test_close_drops_the_queued_messages(self):
         self.new()
         for text in ("a", "b", "c"):

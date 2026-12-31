@@ -218,19 +218,30 @@ def _numbers(seqs: list[int]) -> str:
     return ", ".join(f"#{seq}" for seq in seqs)
 
 
+def _ending(aid: str, message: dict) -> str:
+    """How the approval a message carries can still be ended."""
+    other = next((m["n"] for m in store.messages(aid) if m["kind"] == "approval"
+                  and m["state"] == "queued" and m["approval"] == message["approval"]), None)
+    return f"`drop {aid} {other}` withdraws it" if other else "only `close` ends it"
+
+
 def drop(args) -> None:
     name = f"message {args.aid}/{args.n}"
     try:
         message, dropped, typed = store.drop_message(args.aid, args.n)
     except store.StoreError:
-        state = next((m["state"] for m in store.messages(args.aid) if m["n"] == args.n), None)
-        if state in ("sending", "sent", "received"):
-            raise role.Refused(f"too late: {name} is {state}, so it cannot be taken back; "
-                               "send a correction") from None
-        raise
+        found = next((m for m in store.messages(args.aid) if m["n"] == args.n), None)
+        if not found or found["state"] not in ("sending", "sent", "received"):
+            raise
+        kept = ""
+        if "approval" in found and "withdrawn" not in found["approval"]:
+            kept = f". The approval it carries stays in force: {_ending(args.aid, found)}"
+        raise role.Refused(f"too late: {name} is {found['state']}, so it cannot be taken back; "
+                           f"send a correction{kept}") from None
     print(f"{name} dropped; it will not be typed.")
     if message["kind"] == "brief":
-        print("The approval it carried stays recorded and in force.")
+        print("The approval it carried stays recorded and in force; "
+              f"{_ending(args.aid, message)}.")
     if message["kind"] != "approval":
         return
     print("The approval it carried is withdrawn: no later brief relays it.")
@@ -241,7 +252,8 @@ def drop(args) -> None:
     if dropped:
         print(f"Dropped with it, carrying the same approval: {named(dropped)}.")
     if typed:
-        print(f"It was already typed in {named(typed)}: tell the session it no longer holds.")
+        print(f"It is typed or being typed in {named(typed)}: "
+              "tell the session it no longer holds.")
     if not store.in_force(_assignment(args.aid)):
         print(f"{args.aid} has no approval in force now.")
 

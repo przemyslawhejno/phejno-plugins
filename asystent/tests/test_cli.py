@@ -556,7 +556,7 @@ class CommandTest(Case):
         store.set_message("A1", 3, state="sent")
         out = self.ok("drop", "A1", "1")
         self.assertIn("Dropped with it, carrying the same approval: message A1/4 (brief).", out)
-        self.assertIn("It was already typed in message A1/3 (brief): tell the session", out)
+        self.assertIn("It is typed or being typed in message A1/3 (brief): tell the session", out)
         self.assertIn("A1 has no approval in force now.", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
                          ["dropped", "dropped", "sent", "dropped"])
@@ -567,8 +567,15 @@ class CommandTest(Case):
     def test_dropping_a_brief_leaves_its_approval(self):
         aid = self.approved()
         self.ok("brief", aid, "--file", self.file("b.md"))
-        self.assertIn("The approval it carried stays recorded and in force.",
+        self.assertIn("stays recorded and in force; only `close` ends it.",
                       self.ok("drop", aid, "1"))
+        self.ok("brief", aid, "--file", self.file("b.md"))
+        store.add_message(aid, "approval", "b")
+        self.assertIn("stays recorded and in force; `drop A1 3` withdraws it.",
+                      self.ok("drop", aid, "2"))
+        store.set_message(aid, 3, state="sent")
+        self.fails("drop", aid, "3",
+                   says="The approval it carries stays in force: only `close` ends it")
         self.assertEqual(len(store.in_force(self.assignment(aid))), 1)
 
     def test_what_sessions_wrote_is_marked_as_data_and_cannot_draw_lines_of_its_own(self):
