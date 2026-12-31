@@ -19,8 +19,15 @@
 - Generated: unknown
 - Pending: 0
 - symbols.md: missing
-- Proposed: none for 87 code files — propose /codemap (claude-codemap plugin)
+- Proposed: none for 92 code files — propose /codemap (claude-codemap plugin)
 
 ## Backlog
 - B1 Interactive dry run: `/tech-lead:run` on a sample spec with a UI in a new session, up to the gate (mockup, plan review, `ledger.py show`) — from 2026-11-11-tech-lead — 2026-11-12
 - B20 [hygiene] superdesign mockup safety leftovers (security lens on 0.3.1): image allowance has no host to check against (list upload URLs); CDN scripts carry no integrity hash; init-check limit sentence incomplete; inline script can still beacon or navigate within CSP limits; allowed URL shapes do not exclude `..` segments; `blob:` blocked by default-src 'none' — from 2026-11-12-superdesign-polish — 2026-11-12
+- B21 asystent: the approval as a message of its own could go (`approve` only records, a changed approval goes out with a new brief); about 100 lines, the hardest part to reason about (final review, asystent)
+- B22 asystent: further simplifications named in the final review: the waiter's own failures, digest packing, replacing an outdated notifier, reusing a tab left by a failed start; about 200 lines
+- B23 asystent: `prefix+a` opens the assistant in the folder of the workspace in front; consider a fixed folder (final review M8)
+- B24 asystent: limit `send --file` and `brief --file` to the scratchpad and the state directory before any permission rule allows them (final review M9)
+- B25 asystent: a pane id used again after a herdr restart can block `start` or `adopt` until `rebind` (final review M6)
+- B26 asystent: version number in the register before the first change of its format
+- B27 asystent: composer fails safe on a label in its top rule and on a reverse-video cursor; a gone pane is recognised by herdr's message text; an accepted trust prompt stays in the table until the first report; waiters can add up with an unusable state directory
