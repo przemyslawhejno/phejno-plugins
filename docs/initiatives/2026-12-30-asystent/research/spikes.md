@@ -46,3 +46,19 @@ Not checked: a wake arriving in the middle of a turn; `StopFailure`; edit and pl
 - `state_change_seq` went 1 (idle after start), 3 (`done` after one turn). `done` to `idle` by focusing the tab kept it at 3.
 - After `server stop` and a new start the same Claude session id came back in the same pane, and `state_change_seq` started again at 0, then 1 (`unknown`), then 2 (`idle`). A key made of session id and `state_change_seq` can therefore repeat after a restart.
 - One second after the restart the session was already listed. Shorter gaps were not measured.
+
+## 2026-12-31 plugin hooks live (Claude Code 2.1.358, haiku, `--plugin-dir`, throwaway session, one run)
+- Before `start` the hooks created nothing in the state directory.
+- `start` run by Claude's Bash tool registered the session; the next Stop armed the waiter.
+- A `question` event written while the assistant was idle woke it within the 12 s watched. It asked the owner instead of answering on its own.
+- After `/clear` the register held the new session id with the same process, and a waiter was armed again.
+- The notifier outlives `herdr server stop` and keeps trying to reconnect. A test must end it itself.
+
+## 2026-12-31 role and gate live (same setup, two haiku sessions, one run)
+- An "A" command from the assistant's Bash tool worked, so the process check sees its parents there. The same command from another session gave `error: this session is not the assistant`; `start` from it was refused.
+- In that other session the auto-mode classifier blocked the first attempt to run `asystent.py start` until Claude had read the script. Whether it does this to a worker's `report` through the launcher is to be checked in the end-to-end run.
+- After `/clear` the role and a waiter moved to the new session id. After `/resume <earlier id>` herdr showed the earlier id, the register kept the newer one, and the waiter of the newer one went on running.
+
+## 2026-12-31 /resume live (a07ff63, one haiku session, one run)
+- `/resume` of another conversation in the assistant's tab: the role stayed, the waiter's record was cleared and its process ended.
+- `/resume` back: a waiter was armed again without `start`, and a `question` event woke the assistant.

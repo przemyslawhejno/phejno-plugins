@@ -175,6 +175,7 @@ Every cause of a wake is an event in the log. `wait` turns `conditions` into eve
 | `note <aid> decision or order <text>` | A | stored, shown in the digest |
 | `ack <seq>`, `close <aid>` | A | `close` clears the pane's label |
 | `dialog <target>`, `answer <target> --fingerprint --key --owner-words` | A | the owner's words are stored in the event log |
+| `drop <aid> <n>` | A | takes back a queued message; for an `approval` it withdraws the approval |
 | `notify <aid> <text>` | A | clickable notification |
 | `report <aid> <kind> <text> [--message N] [--file PATH] [--tag TAG]` | worker | updates the pane's label |
 | `show <aid>` | any | prints one assignment in full: approvals, questions, notes, messages with their state |
@@ -204,6 +205,8 @@ Every cause of a wake is an event in the log. `wait` turns `conditions` into eve
 - the exact report commands through the launcher `<state>/bin/asystent`, `received` first.
 
 From the wave 3 reviews, `SKILL.md` also says: confirm every `rebind` with the owner first, because a new session in the same pane and project cannot be told from one after `/clear`; show the owner each option's description, not only its name.
+
+From the wave 4 reviews, `SKILL.md` also says: subagents of the assistant share its role, so a subagent that reads workers' files never runs `asystent` commands; when the owner withdraws an approval, `drop` the message while it is queued, otherwise first `send` the session an instruction to stop, then `close` (a closed assignment takes no messages); after `/resume` of another conversation in this tab nobody watches until the owner returns or runs `/asystent:start`. `README.md` also says: a program of the same user can change the plugin's files, so the checks protect against mistakes and misled sessions, not against such a program; a hung assistant must be closed before another tab can take over.
 
 - [ ] **Step 1: Failing tests:** every command named in the docs exists in `asystent.py`; every assistant command is named in `SKILL.md`; the six quoted passages are in the template; headings in order; at most 200 lines; no `model` or `effort` in frontmatter.
 - [ ] **Step 2:** Write the texts; `README.md` gets install, first use, the few milliseconds in which typing can still collide, what the owner still does in other tabs, and removal. **Step 3:** Pass. **Step 4:** Commit.
