@@ -43,3 +43,11 @@ Lead orchestrator: plans a spec into waves of tasks, assigns the cheapest capabl
 ```bash
 claude plugins install tech-lead@phejno-plugins
 ```
+
+### asystent
+
+One Claude Code session in herdr as your assistant: it delegates work to other sessions, relays your approvals and answers, watches them and brings you only what needs you.
+
+```bash
+claude plugins install asystent@phejno-plugins
+```
