@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import select
+import shlex
 import sys
 import termios
 import time
@@ -144,15 +145,18 @@ def approve(args) -> None:
     assignment = _assignment(args.aid)
     store.approve(args.aid, args.words, args.covers)
     print(f"Approval recorded for {args.aid}.")
-    running = assignment["pane_id"] and not assignment.get("left_tab")
-    if assignment["adopted"] or running:
+    briefs = [m["state"] for m in assignment["messages"] if m["kind"] == "brief"]
+    # until a brief has been typed, the brief is what carries it: two would order the work twice
+    if any(state in ("sending", "sent", "received") for state in briefs):
         title = view.one_line(assignment["title"], view.EVENT_WIDTH)
         message = store.add_message(args.aid, "approval",
                                     APPROVAL.format(aid=args.aid, title=title))
         _deliver(args.aid, message["n"])
-    elif any(m["kind"] == "brief" and m["state"] == "queued" for m in assignment["messages"]):
+    elif "queued" in briefs:
         print("The queued brief carries the earlier approval only; for this one to be typed, "
-              "run `approve` again after `open`.")
+              "run `approve` again once it is typed.")
+    elif assignment["adopted"] or assignment["pane_id"] and not assignment.get("left_tab"):
+        print(f"Nothing was typed: `brief {args.aid}` carries it to the session.")
 
 
 def brief(args) -> None:
@@ -190,14 +194,26 @@ def rebind(args) -> None:
 
 def send(args) -> None:
     _assignment(args.aid)
-    text = _text(args)
+    closing_only = args.text is None and args.file is None
+    if closing_only and args.answers is None:
+        raise role.Refused("send needs --text or --file; --answers alone closes a question")
+    text = None if closing_only else _text(args)
     if args.answers is not None \
             and args.answers not in (q["seq"] for q in store.open_questions(args.aid)):
         raise role.Refused(f"{args.aid} has no open question {args.answers}")
+    if closing_only:
+        store.answer_question(args.aid, args.answers)
+        print(f"Question #{args.answers} of {args.aid} closed; nothing was typed.")
+        return
     message = store.add_message(args.aid, "message", text)
     if args.answers is not None:
         store.answer_question(args.aid, args.answers)
     _deliver(args.aid, message["n"])
+    if args.answers is None:
+        for question in store.open_questions(args.aid):
+            closing = f"{shlex.quote(str(role.launcher()))} send {args.aid} --answers {question['seq']}"
+            print(f"{args.aid} still has open question #{question['seq']}. If this answered it, "
+                  f"close it, typing nothing: `{closing}`.")
 
 
 def note(args) -> None:

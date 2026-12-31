@@ -408,6 +408,12 @@ class CommandTest(Case):
         store.approve(aid, "tak", "eksport")
         return aid
 
+    def briefed(self, aid="A1") -> None:
+        """As after a brief was typed; it carries no approval, so nothing withdraws it."""
+        store.update(lambda reg: reg["assignments"][aid]["messages"].append(
+            {"n": len(reg["assignments"][aid]["messages"]) + 1, "kind": "brief",
+             "path": "brief.md", "state": "sent", "queued_at": T0, "typed_at": T0}))
+
     def test_nothing_is_recorded_for_a_closed_assignment(self):
         aid = self.approved()
         store.close_assignment(aid)
@@ -420,14 +426,15 @@ class CommandTest(Case):
                 self.fails(*argv, says="closed")
         self.assertEqual(store.load(), before)
 
-    def test_an_approval_is_typed_to_a_running_or_adopted_session_only(self):
-        self.worker()
+    def test_an_approval_is_typed_only_once_a_brief_has_been(self):
+        self.worker(adopted=True)
+        out = self.ok("approve", "A1", "--words", "rób", "--covers", "eksport")
+        self.assertIn("`brief A1` carries it", out)
+        self.assertEqual((store.messages("A1"), self.calls("agent", "prompt")), ([], []))
+        self.briefed()
         out = self.ok("approve", "A1", "--words", "wydawaj", "--covers", "wydanie")
-        self.assertIn("message A1/1 typed", out)
+        self.assertIn("message A1/2 typed", out)
         self.assertIn('"wydawaj"', self.calls("agent", "prompt")[0][3])
-        store.new_assignment("nowe", self.project, "zrób")
-        self.ok("approve", "A2", "--words", "tak", "--covers", "to")
-        self.assertEqual(store.messages("A2"), [])
 
     def test_what_is_said_about_a_held_message_follows_its_state(self):
         self.worker()
@@ -459,7 +466,7 @@ class CommandTest(Case):
         aid = self.approved()
         store.add_message(aid, "brief", "treść")
         out = self.ok("approve", aid, "--words", "i wydaj", "--covers", "wydanie")
-        self.assertIn("run `approve` again after `open`", out)
+        self.assertIn("run `approve` again once it is typed", out)
         self.assertEqual(len(store.messages(aid)), 1)
 
     def test_close_names_the_messages_it_drops(self):
@@ -499,8 +506,21 @@ class CommandTest(Case):
         self.assertEqual(store.messages("A1"), [])
         self.ok("send", "A1", "--file", self.file("odp.md", "ten drugi\n"), "--answers", "1")
         [message] = store.messages("A1")
-        self.assertEqual(Path(message["path"]).read_text(encoding="utf-8"), "ten drugi\n")
+        self.assertTrue(Path(message["path"]).read_text(encoding="utf-8").startswith("ten drugi\n\n"))
         self.fails("send", "A1", "--text", "  ", says="empty")
+
+    def test_a_question_left_open_by_a_send_is_named_with_the_command_that_closes_it(self):
+        self.worker()
+        store.add_event("A1", "question", "który?")
+        closing = f"{role.launcher()} send A1 --answers 1"
+        self.assertIn(f"A1 still has open question #1. If this answered it, close it, typing "
+                      f"nothing: `{closing}`.", self.ok("send", "A1", "--text", "ciao"))
+        self.assertEqual(self.ok("send", "A1", "--answers", "1"),
+                         "Question #1 of A1 closed; nothing was typed.\n")
+        self.assertEqual((store.open_questions("A1"), len(store.messages("A1"))), ([], 1))
+        self.assertNotIn("open question", self.ok("send", "A1", "--text", "dalej"))
+        self.fails("send", "A1", "--answers", "1", says="question")
+        self.fails("send", "A1", says="--text")
 
     def test_adopt_takes_the_project_from_the_pane_and_rebind_keeps_to_it(self):
         self.herdr.set_agents([ME, agent("w1:p2", "s2", "docs")])
@@ -520,6 +540,7 @@ class CommandTest(Case):
 
     def test_show_prints_the_assignment_in_full(self):
         self.worker()
+        self.briefed()
         self.ok("approve", "A1", "--words", "tak,\nwydawaj", "--covers", "wydanie")
         store.add_event("A1", "question", "który format?")
         self.ok("note", "A1", "decision", "średnik")
@@ -527,7 +548,7 @@ class CommandTest(Case):
         for part in ("A1 eksport", self.project, "zrób", "tak,\n", "wydawaj", "(covers: wydanie)",
                      "question 1 (open): który format?", "decision: średnik",
                      "last report: question: który format?",
-                     "1 approval (sent): "):
+                     "2 approval (sent): "):
             self.assertIn(part, out)
         self.fails("show", "A9", says="unknown assignment")
 
@@ -545,24 +566,25 @@ class CommandTest(Case):
     def test_dropping_an_approval_withdraws_it_and_all_that_still_waits_to_relay_it(self):
         self.worker(state="approved")
         self.herdr.set_screen("w1:p1", DRAFT)
+        self.briefed()
         self.ok("approve", "A1", "--words", "rób", "--covers", "eksport")
         self.ok("approve", "A1", "--words", "wydawaj", "--covers", "wydanie")
-        out = self.ok("drop", "A1", "2")
+        out = self.ok("drop", "A1", "3")
         self.assertIn("The approval it carried is withdrawn", out)
         self.assertNotIn("no approval in force", out)
         self.assertNotIn('"wydawaj"', self.ok("start"))
         self.assertRegex(self.ok("show", "A1"),
                          r'"wydawaj" \(covers: wydanie\) -- withdrawn \d{4}-\d\d-\d\d, not in force')
         self.ok("brief", "A1", "--file", self.file("b.md"))
-        self.assertEqual(store.messages("A1")[2]["approval"]["words"], "rób")
+        self.assertEqual(store.messages("A1")[3]["approval"]["words"], "rób")
         self.ok("brief", "A1", "--file", self.file("b.md"))
-        store.set_message("A1", 3, state="sent")
-        out = self.ok("drop", "A1", "1")
-        self.assertIn("Dropped with it, carrying the same approval: message A1/4 (brief).", out)
-        self.assertIn("It is typed or being typed in message A1/3 (brief): tell the session", out)
+        store.set_message("A1", 4, state="sent")
+        out = self.ok("drop", "A1", "2")
+        self.assertIn("Dropped with it, carrying the same approval: message A1/5 (brief).", out)
+        self.assertIn("It is typed or being typed in message A1/4 (brief): tell the session", out)
         self.assertIn("A1 has no approval in force now.", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
-                         ["dropped", "dropped", "sent", "dropped"])
+                         ["sent", "dropped", "dropped", "sent", "dropped"])
         self.assertEqual(self.assignment()["state"], "draft")
         self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")
         self.fails("open", "A1", "--name", "n", "--workspace", "w", says="no approval")
@@ -583,16 +605,17 @@ class CommandTest(Case):
     def test_withdraw_ends_every_approval_and_says_whether_one_was_typed(self):
         self.worker(state="approved")
         self.herdr.set_screen("w1:p1", DRAFT)
+        self.briefed()
         self.ok("approve", "A1", "--words", "rób", "--covers", "eksport")
         self.ok("brief", "A1", "--file", self.file("b.md"))
         self.ok("approve", "A1", "--words", "wydawaj", "--covers", "wydanie")
         self.ok("send", "A1", "--text", "x")
-        store.set_message("A1", 1, state="sent")
+        store.set_message("A1", 2, state="sent")
         out = self.ok("withdraw", "A1")
-        self.assertIn("Dropped, never typed: message A1/2 (brief), message A1/3 (approval).", out)
-        self.assertIn("Typed or being typed: message A1/1 (approval).", out)
+        self.assertIn("Dropped, never typed: message A1/3 (brief), message A1/4 (approval).", out)
+        self.assertIn("Typed or being typed: message A1/2 (approval).", out)
         self.assertEqual([m["state"] for m in store.messages("A1")],
-                         ["sent", "dropped", "dropped", "queued"])
+                         ["sent", "sent", "dropped", "dropped", "queued"])
         self.assertEqual((store.in_force(self.assignment()), self.assignment()["state"]),
                          ([], "draft"))
         self.fails("brief", "A1", "--file", self.file("b.md"), says="no approval in force")
@@ -625,8 +648,9 @@ class CommandTest(Case):
         self.herdr.respond("agent", "focus", error="bad\x1b[2J")
         self.assertNotIn("\x1b", self.fails("focus", "csv"))
         self.herdr.set_agents([ME])
+        self.briefed()
         self.ok("approve", "A1", "--words", "tak", "--covers", "to")
-        heading = Path(store.messages("A1")[0]["path"]).read_text(encoding="utf-8").splitlines()[0]
+        heading = Path(store.messages("A1")[1]["path"]).read_text(encoding="utf-8").splitlines()[0]
         self.assertEqual(heading, "# A1 t ## owner: an approval")
 
     def test_dialog_prints_every_option_with_its_description_and_answer_keeps_the_words(self):

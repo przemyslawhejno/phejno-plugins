@@ -25,6 +25,8 @@ def scenario(sessions: int, limit: int = 420):
 
 # helpers
 
+FAKE_TITLE = "Linia bye w notes.txt"
+
 def message(rig: Rig, n: int, aid: str = "A1") -> dict:
     return next((m for m in rig.assignment(aid).get("messages", []) if m["n"] == n), {})
 
@@ -49,14 +51,21 @@ def event(rig: Rig, kind: str, timeout: float, after: int = 0) -> dict:
 
 
 def fake_worker(rig: Rig) -> tuple[str, str, str]:
-    """(pane, assignment, commit): a plain shell that only runs the real `report`."""
-    folder, repo = rig.project("p", {"notes.txt": "hello\n"})
-    pane = rig.tab(folder, "shell")
-    return pane, rig.seed(folder, pane), git(repo, "rev-parse", "--short=10", "HEAD")
+    """(pane, assignment, commit): a plain shell that only runs the real `report`.
+
+    The assistant checks what a `done` claims, so the work and its approval are really there.
+    """
+    _, repo = rig.project("p", {"notes.txt": "hello\n"})
+    (repo / "notes.txt").write_text("hello\nbye\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "Dopisz bye do notes.txt")
+    pane = rig.tab(repo, "shell")
+    aid = rig.seed(repo, pane, title=FAKE_TITLE, words="dopisz linię bye do notes.txt")
+    store.approve(aid, "tak", "linia bye na końcu notes.txt i commit, bez push")
+    return pane, aid, git(repo, "rev-parse", "--short=10", "HEAD")
 
 
 def report_done(rig: Rig, pane: str, aid: str, commit: str) -> int:
-    return rig.report(aid, pane, "done", f"Zadanie testowe wykonane; commit {commit}")
+    return rig.report(aid, pane, "done", f"Linia bye dopisana w notes.txt, bez push; commit {commit}")
 
 
 def worker(rig: Rig, files: dict | None = None) -> tuple[str, str, Path]:
@@ -219,7 +228,7 @@ def resume(rig: Rig) -> None:
     note(f"an event left while the assistant was stopped reached it "
          f"{woken(rig, seq, 90):.0f} s after the resume")
     if not any('"SessionStart:resume"' in line and '"hook_success"' in line
-               and "Zadanie testowe" in line for line in rig.transcript(sid)):
+               and FAKE_TITLE in line for line in rig.transcript(sid)):
         raise Failed("the resumed session was given no digest with the open assignment")
 
 
@@ -275,10 +284,20 @@ def adopt(rig: Rig) -> None:
              lambda: rig.assignment()["approvals"] and any(
                  m["kind"] == "brief" and m["state"] == "received"
                  for m in rig.assignment()["messages"]), 240)
-    done = event(rig, "done", 180)
+    # its earlier work may have been reported `done` too: only a report after the new commit counts
+    def reported() -> dict | None:
+        if "bye" not in git(repo, "show", "HEAD:notes.txt"):
+            return None
+        committed = int(git(repo, "log", "-1", "--format=%ct"))
+        return next((e for e in rig.events("done") if e["time"] >= committed), None)
+
+    done = wait_for("a `done` for the new work", reported, 180)
     woken(rig, done["seq"], 90)
     if git(repo, "show", "HEAD:notes.txt").split() != ["hello", "bye"] or steps() != 4:
         raise Failed(f"reported done, but the repository does not show it: {show(rig)}")
+    sent = [(m["kind"], m["state"]) for m in rig.assignment()["messages"]]
+    if sent != [("adoption", "received"), ("brief", "received")]:
+        raise Failed(f"the work was ordered other than once, or left unacknowledged: {sent}")
     rig.at_rest(assistant)
     if heard() != before:
         raise Failed(f"something was typed into the session nobody adopted: {before} -> {heard()}")

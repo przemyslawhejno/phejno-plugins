@@ -227,9 +227,10 @@ class Rig:
     def launcher(self) -> Path:
         return self.state / "bin/asystent"
 
-    def seed(self, project: Path, pane: str, name: str | None = None) -> str:
+    def seed(self, project: Path, pane: str, name: str | None = None,
+             title: str = "Zadanie testowe", words: str = "zadanie testowe") -> str:
         """An assignment for a session the script started itself, without the model's part."""
-        aid = store.new_assignment("Zadanie testowe", str(project), "zadanie testowe")
+        aid = store.new_assignment(title, str(project), words)
         fields = {"pane_id": pane, "agent": name, "session_id": self.sids.get(name),
                   "state": "working"}
         store.update(lambda reg: reg["assignments"][aid].update(fields))

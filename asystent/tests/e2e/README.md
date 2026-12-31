@@ -46,4 +46,6 @@ A wrapper named `claude` comes first in `PATH` of the test server, so both the s
 
 ## Last result
 
-2026-12-31, herdr 0.9.5, Claude Code 2.1.358. All scenarios but `adopt` in one run: 12 passed, `paste` failed (a long doorbell left unsubmitted collapsed to `[Pasted text #N]`). After the doorbell was bounded: `paste`, `adopt` and `report` passed; the other scenarios were not run again. After the changes from the review: `paste` and `dialog` passed; a full run of the final code is still to be made.
+2026-12-31, herdr 0.9.5, Claude Code 2.1.358, after the second fix round: `esc` 3 of 3, `question` 3 of 3, `midturn` 3 of 3, `adopt` 2 of 3, `report` and `withdraw` 1 of 1; the other scenarios were not run on this code.
+
+The auto-mode classifier now and then stops a command, also the first one after Esc; a scenario can fail for that alone.

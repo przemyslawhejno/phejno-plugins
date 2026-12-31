@@ -277,6 +277,8 @@ class WakeTest(WaitCase):
         self.assertLessEqual(self.clock - T0, 7)
         header, line = text.splitlines()
         self.assertIn("`ack 1`", header)
+        self.assertIn("from the plugin's Stop hook, also in the middle of a turn", header)
+        self.assertIn("`asystent show <aid>`", header)
         self.assertTrue(header.endswith(view.DATA_NOTE), header)
         self.assertEqual(line, "#1 A1 session docs question: Który format?")
         self.assertEqual(store.unacked()[0]["woken_at"], self.clock)

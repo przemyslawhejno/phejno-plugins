@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shlex
 import tempfile
 import time
 from contextlib import contextmanager
@@ -23,6 +24,11 @@ WAKE_KINDS = ("question", "blocked", "done", "failed", "unexpected") + CONDITION
 RECORD_KINDS = ("answer", "unexpected")
 MESSAGE_KINDS = ("brief", "adoption", "message", "approval")
 NOTE_KINDS = ("decision", "order")
+# an adoption's text says it itself
+ACKNOWLEDGE = """
+
+Acknowledge this message first: `{launcher} report {aid} received '<one line>' --message {n}`
+"""
 APPROVAL_SECTION = """
 
 ## Owner's approval, relayed by the assistant
@@ -320,12 +326,16 @@ def add_message(aid: str, kind: str, text: str) -> dict:
                 raise StoreError(f"{aid} has no approval in force to relay with its {kind}")
             # an approval covers what it was given for, not what is approved later
             relayed = {"approval": dict(approvals[-1])}
+        messages = assignment["messages"]
+        n = len(messages) + 1
         body = text if text.endswith("\n") else text + "\n"
+        if kind != "adoption":
+            # without it a message stays unacknowledged and is reported as undelivered
+            launcher = shlex.quote(str(state_dir().absolute() / "bin" / "asystent"))
+            body = body.rstrip("\n") + ACKNOWLEDGE.format(launcher=launcher, aid=aid, n=n)
         if relayed:
             # the typed quote may be cut, so the file always holds all of it
             body = body.rstrip("\n") + APPROVAL_SECTION.format(**relayed["approval"])
-        messages = assignment["messages"]
-        n = len(messages) + 1
         private_dir(state_dir() / "assignments")
         path = private_dir(assignment_dir(aid)) / f"{n}-{kind}.md"
         _write(path, body)

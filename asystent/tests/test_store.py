@@ -120,11 +120,17 @@ class RegisterTest(StoreTest):
         self.assertEqual((1, "brief", "queued", self.clock),
                          (first["n"], first["kind"], first["state"], first["queued_at"]))
         self.assertEqual(store.assignment_dir("A1"), Path(first["path"]).parent)
-        self.assertEqual("dalej\n", Path(second["path"]).read_text(encoding="utf-8"))
+        launcher = store.state_dir().absolute() / "bin" / "asystent"
+        ack = (f"Acknowledge this message first: `{launcher} report A1 received '<one line>' "
+               "--message 2`\n")
+        self.assertEqual(f"dalej\n\n{ack}", Path(second["path"]).read_text(encoding="utf-8"))
+
         self.assertNotEqual(first["path"], second["path"])
         store.set_message("A1", 2, state="sent", sent_at=5)
         self.assertEqual(["queued", "sent"], [m["state"] for m in store.messages("A1")])
         self.assertEqual(5, store.messages("A1")[1]["sent_at"])
+        adoption = store.add_message("A1", "adoption", "zasady")  # it says how by itself
+        self.assertEqual("zasady\n", Path(adoption["path"]).read_text(encoding="utf-8"))
 
     def test_brief_and_approval_messages_keep_the_approval_in_force(self):
         self.new()
@@ -150,10 +156,13 @@ class RegisterTest(StoreTest):
         for kind in ("brief", "approval"):
             with self.subTest(kind=kind):
                 path = store.add_message("A1", kind, "zażółć\n")["path"]
+                text = Path(path).read_text(encoding="utf-8")
+                before, approval = text.split("\n\n## Owner's approval, relayed by the assistant\n")
+                self.assertRegex(before, r"\Azażółć\n\nAcknowledge this message first: .* report A1 "
+                                         r"received '<one line>' --message \d`\Z")
                 self.assertEqual(
-                    "zażółć\n\n## Owner's approval, relayed by the assistant\n\n"
-                    f"Date: {date}\nCovers: wymagania 1-3\nWords:\n\n{words}\n",
-                    Path(path).read_text(encoding="utf-8"))
+                    "\n"
+                    f"Date: {date}\nCovers: wymagania 1-3\nWords:\n\n{words}\n", approval)
 
     def test_only_a_queued_message_can_be_taken_back(self):
         self.new()

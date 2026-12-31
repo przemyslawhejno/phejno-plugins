@@ -47,7 +47,7 @@ def parser():
     add("adopt", "target").add_argument("--title", required=True)
     add("rebind", "aid", "target")
     sub = add("send", "aid")
-    text = sub.add_mutually_exclusive_group(required=True)
+    text = sub.add_mutually_exclusive_group()
     text.add_argument("--text")
     text.add_argument("--file")
     sub.add_argument("--answers", type=int, metavar="SEQ")

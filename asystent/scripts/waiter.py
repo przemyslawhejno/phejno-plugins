@@ -375,8 +375,10 @@ class _Waiter:
 
 
 def _text(reg: dict, events: list[dict]) -> str:
+    # A model that gets this mid-turn must not take it for part of a command's output.
     lines = [f"asystent: act on each event below, then acknowledge with `ack {events[-1]['seq']}`. "
-             f"{view.DATA_NOTE}"]
+             "This is a wake-up from the plugin's Stop hook, also in the middle of a turn; an "
+             f"assignment you do not remember is read with `asystent show <aid>`. {view.DATA_NOTE}"]
     for event in events:
         if event["aid"]:
             assignment = reg["assignments"][event["aid"]]
