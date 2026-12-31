@@ -18,6 +18,7 @@ from helpers import SCRIPTS, HerdrCase
 import herdr_api
 import notifier
 import role
+import store
 from herdr_api import HerdrError
 
 # No standard service directories, so nothing installed here can be started by the tests.
@@ -338,6 +339,57 @@ class WatchTest(NotifierCase):
              agent("w1:p3", "done", session="s3", agent="codex"),
              agent("w1:p4", "idle", session="s4")], SETTLED)
         self.assertEqual(shown, [("Faktury", "Czeka na Ciebie"), ("Testy", "Skończyła turę")])
+
+    def turns(self, status="done", assistant="idle", watcher=None):
+        """Who is shown when the assistant, the worker of an open assignment, the one of a
+        closed assignment and a session without one all reach `status`."""
+        def herd(state, own):
+            return [agent("w1:p0", own, session="me", name="assistant"),
+                    agent("w1:p1", state, name="worker"),
+                    agent("w1:p2", state, session="s2", name="closed"),
+                    agent("w1:p3", state, session="s3", name="other")]
+
+        aids = [store.new_assignment("t", "/repo", "w") for _ in range(2)]
+        store.update(lambda reg: (
+            reg.update(assistant={"session_id": "me"}, watcher=watcher),
+            reg["assignments"][aids[0]].update(session_id="s1", pane_id="w1:p1"),
+            reg["assignments"][aids[1]].update(session_id="s2", pane_id="w1:p2", state="closed")))
+        self.shown.clear()
+        shown = self.watch(herd("working", assistant), herd(status, status), SETTLED)
+        store.update(lambda reg: reg.update(assignments={}))
+        return [title for title, _ in shown]
+
+    def test_a_turns_end_is_shown_where_the_assistant_will_not_pick_it_up(self):
+        alive = {"pid": os.getpid(), "beat": store.now()}
+        self.assertEqual(self.turns(watcher=alive), ["closed", "other"])
+        for case, watcher in {"no waiter": None,
+                              "its beat is old": {**alive, "beat": alive["beat"] - 90},
+                              "its process is gone": {**alive, "pid": 2 ** 22 + 1}}.items():
+            with self.subTest(case):
+                self.assertEqual(self.turns(watcher=watcher), ["worker", "closed", "other"])
+
+    def test_while_the_assistant_takes_the_events_up_no_waiter_is_needed(self):
+        # the waiter that woke it has left, and the next one starts at the end of that turn
+        def herd(state):
+            return [agent("w1:p0", "working", session="me"),
+                    agent("w1:p1", state, name="worker")]
+
+        aid = store.new_assignment("t", "/repo", "w")
+        store.update(lambda reg: (
+            reg.update(assistant={"session_id": "me"}),
+            reg["assignments"][aid].update(session_id="s1", pane_id="w1:p1")))
+        self.assertEqual(self.watch(herd("working"), herd("done"), SETTLED), [])
+
+    def test_a_dialog_is_shown_for_every_session(self):
+        self.assertEqual(self.turns("blocked", watcher={"pid": os.getpid(), "beat": store.now()}),
+                         ["assistant", "worker", "closed", "other"])
+
+    def test_with_a_register_that_cannot_be_read_every_turns_end_is_shown(self):
+        (self.root / "state").mkdir()
+        (self.root / "state" / "register.json").write_text("{", encoding="utf-8")
+        shown = self.watch([agent("w1:p1", "working", name="a")],
+                           [agent("w1:p1", "done", name="a")], SETTLED)
+        self.assertEqual(shown, [("a", "Skończyła turę")])
 
     def test_state_present_at_start_is_not_shown_and_a_state_is_shown_once(self):
         waiting = agent("w1:p1", "blocked")
