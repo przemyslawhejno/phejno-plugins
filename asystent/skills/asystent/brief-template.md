@@ -24,6 +24,7 @@ The owner's approval is quoted in the line that sent you here and at the end of 
 
 - <what shows each requirement is met>
 - The project's own release gate and tests are green. A red result is fixed and rerun, never waived.
+- Git hooks and the project's checks are never skipped or switched off.
 - `done` carries evidence: a commit, a release tag, a test log or a file.
 - After a release, the `done` report or its file says: what changed against the approved requirements, decisions taken on the way, the evidence and how to undo it.
 

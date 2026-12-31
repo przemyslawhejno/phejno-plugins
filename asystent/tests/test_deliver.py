@@ -131,6 +131,24 @@ class DoorbellTest(DeliverCase):
         line, _ = self.build("approval", words="y" * 300)
         self.assertIn(f'"{"y" * 300}" ({self.date()}, covers: ', line)
 
+    def test_covers_above_200_characters_is_cut_and_says_so(self):
+        line, _ = self.build("approval", covers="z" * 201)
+        self.assertIn(f'covers: {"z" * 199}… (cut, full text in the file)).', line)
+
+    def test_the_whole_line_stays_below_the_length_claude_code_collapses(self):
+        """Claude Code 2.1.358 shows a paste above 800 UTF-16 units as `[Pasted text #N]`."""
+        for case, words, covers, folder in (
+                ("long quotes", "x" * 2000, "z" * 2000, "s"),
+                ("a long state directory", "x" * 2000, "z" * 2000, "d" * 200),
+                ("characters of two units", "\U0001F600" * 2000, "\U0001F600" * 2000, "s")):
+            with self.subTest(case=case), mock.patch.dict(
+                    os.environ, {"ASYSTENT_HOME": f"{os.environ['ASYSTENT_HOME']}/{folder}"}):
+                line, path = self.build("brief", words=words, covers=covers, use_tech_lead=True)
+                self.assertLessEqual(len(line.encode("utf-16-le")) // 2, 700, line)
+                self.assertIn(path, line)
+                self.assertIn("(cut, full words in the file)", line)
+                self.assertIn("(cut, full text in the file)", line)
+
     def test_a_message_without_its_approval_copy_is_never_typed(self):
         aid = self.new()
         store.approve(aid, "tak", "wymagania")
@@ -461,7 +479,9 @@ class UnsubmittedTest(DeliverCase):
         self.assertEqual((self.keys(), self.states()), ([], ["sent"]))
 
     def test_other_text_is_left_alone(self):
-        for case, shown, reason in (("a draft", DRAFT, "draft"), ("a dialog", DIALOG, "unknown")):
+        for case, shown, reason in (("a draft", DRAFT, "draft"), ("a dialog", DIALOG, "unknown"),
+                                    ("a paste, maybe the owner's",
+                                     screen("[Pasted text #1]"), "draft")):
             with self.subTest(case=case):
                 aid = self.queued()
                 self.herdr.respond("agent", "prompt", error="agent_prompt_stalled")

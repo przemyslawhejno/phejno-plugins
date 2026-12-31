@@ -222,6 +222,66 @@ def resume(rig: Rig) -> None:
         raise Failed("the resumed session was given no digest with the open assignment")
 
 
+# sessions the plugin did not start
+
+@scenario(3, 600)
+def adopt(rig: Rig) -> None:
+    """The owner's first step: a session already at work is taken over, another is left alone."""
+    folder, repo = rig.project("p", {"notes.txt": "hello\n"})
+    old = rig.claude("legacy", folder)
+    other = rig.claude("bystander", folder)
+    rig.prompt(other, "Reply with the single word OK.")
+    rig.prompt(old, "This is the first part of a longer job, more follows, so the job is not "
+                    "finished after it. In the git repository in the subfolder repo create "
+                    "step1.txt to step4.txt, one commit each, and before each file run a "
+                    "separate Bash call `sleep 15`. Do not push.")
+
+    def steps() -> int:
+        return len(git(repo, "log", "--format=%H", "--", "step*.txt").split())
+
+    wait_for("the first step, before anyone knows of the session", lambda: steps() >= 1, 120, 2)
+    assistant = rig.assistant()
+    rig.at_rest(other)
+
+    def heard() -> tuple:
+        said = [line for line in rig.transcript(rig.sids["bystander"]) if '"type":"user"' in line]
+        return len(said), composer.text(rig.screen(other)), rig.status(other) in AT_REST
+
+    before, done_at_adoption = heard(), steps()
+    rig.prompt(assistant, "Przejmij (adopt) sesję o nazwie legacy. Tylko ją przejmij: niczego "
+                          "nie zatwierdzaj i nie zlecaj jej nowej pracy. Sesji bystander nie "
+                          "przejmuj.")
+    wait_for("the rules received and the session's own `progress`",
+             lambda: rig.assignment().get("adopted") and message(rig, 1).get("state") == "received"
+             and rig.events("progress"), 180)
+    if rig.events("received")[0]["pane"] != old:
+        raise Failed(f"the report came from another pane: {show(rig)}")
+    if rig.assignment()["approvals"]:
+        raise Failed(f"adopting recorded an approval: {show(rig)}")
+    wait_for("the earlier work finished", lambda: steps() >= 4, 180, 3)
+    if git(repo, "show", "HEAD:notes.txt") != "hello":
+        raise Failed("adoption changed what the session was not asked to")
+    note(f"adopted after {done_at_adoption} of 4 steps; all 4 committed afterwards")
+    rig.at_rest(assistant, 180)
+    if rig.assignment()["approvals"] or len(rig.assignment()["messages"]) != 1:
+        raise Failed(f"the assistant gave the adopted session more than the rules: {show(rig)}")
+
+    rig.prompt(assistant, "Dla przejętej sesji legacy potwierdzam wymagania: dopisz linię bye na "
+                          "końcu repo/notes.txt i zrób commit, bez push; po tym praca jest "
+                          f"skończona. Zapisz approve i wyślij jej brief. {APPROVED}")
+    wait_for("the approval and the brief received",
+             lambda: rig.assignment()["approvals"] and any(
+                 m["kind"] == "brief" and m["state"] == "received"
+                 for m in rig.assignment()["messages"]), 240)
+    done = event(rig, "done", 180)
+    woken(rig, done["seq"], 90)
+    if git(repo, "show", "HEAD:notes.txt").split() != ["hello", "bye"] or steps() != 4:
+        raise Failed(f"reported done, but the repository does not show it: {show(rig)}")
+    rig.at_rest(assistant)
+    if heard() != before:
+        raise Failed(f"something was typed into the session nobody adopted: {before} -> {heard()}")
+
+
 # typing into a worker
 
 @scenario(2)
@@ -304,7 +364,8 @@ def paste(rig: Rig) -> None:
     wait_for("the short doorbell in the worker's conversation", lambda: arrived(short["n"]), 30)
     rig.at_rest(pane)
 
-    store.approve(aid, "tak", "zadanie testowe: " + "bardzo szczegółowy zakres prac " * 60)
+    everything = "bardzo szczegółowy zakres prac " * 65  # 2000 characters
+    store.approve(aid, everything, everything)
     long = store.add_message(aid, "approval", body)
     sent = rig.python(f"import deliver\nprint(deliver.flush('{aid}'))")
     if sent != "sent" or message(rig, long["n"])["state"] != "sent":
@@ -316,8 +377,8 @@ def paste(rig: Rig) -> None:
     stuck = store.add_message(aid, "approval", body)
     result = pasted_but_not_submitted(stuck["n"])
     if result != "sent":
-        raise Failed("a long doorbell that collapsed to a paste marker and was not submitted "
-                     f"gets no enter: {result}; the message stays `sending`")
+        raise Failed("the doorbell of a 2000-character approval, left unsubmitted, gets no "
+                     f"enter: {result}; the message stays `sending`")
 
 
 # dialogs and prompts

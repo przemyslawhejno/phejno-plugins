@@ -19,6 +19,10 @@ import store
 sleep = time.sleep
 PAUSE_S = 0.3
 QUOTE_LIMIT = 300
+COVERS_LIMIT = 200
+# Claude Code 2.1.358 shows a paste above 800 UTF-16 units as `[Pasted text #N]`, and left
+# unsubmitted that cannot be told from the owner's own paste, so it would never get its Enter
+LINE_LIMIT = 700
 OVERDUE_S = 15 * 60
 # A control character acts as a key in a terminal, and the doorbell is one line.
 UNTYPABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
@@ -35,15 +39,34 @@ def doorbell(aid: str, message: dict, assignment: dict) -> str:
     approval = message.get("approval")
     if approval is None:
         raise store.StoreError(f"{aid}/{message['n']} carries no approval to relay")
-    words, note = _one_line(approval["words"]), ""
-    if len(words) > QUOTE_LIMIT:
-        words, note = words[:QUOTE_LIMIT - 1] + "…", " (cut, full words in the file)"
-    relayed = (f'Owner\'s approval, relayed by the assistant: "{words}"{note} '
-               f"({approval['date']}, covers: {_one_line(approval['covers'])}).")
-    if kind == "approval":
-        return f"{read}. {relayed}"
     prefix = "/tech-lead:run --auto " if assignment["use_tech_lead"] else ""
-    return f"{prefix}{read} and carry it out. {relayed}"
+    words_limit, covers_limit = QUOTE_LIMIT, COVERS_LIMIT
+    while True:
+        words, words_note = _cut(approval["words"], words_limit, "words")
+        covers, covers_note = _cut(approval["covers"], covers_limit, "text")
+        relayed = (f'Owner\'s approval, relayed by the assistant: "{words}"{words_note} '
+                   f"({approval['date']}, covers: {covers}{covers_note}).")
+        line = (f"{read}. {relayed}" if kind == "approval"
+                else f"{prefix}{read} and carry it out. {relayed}")
+        # a long state directory leaves less room for the quotes
+        if _units(line) <= LINE_LIMIT or max(words_limit, covers_limit) <= 20:
+            return line
+        words_limit, covers_limit = max(20, words_limit - 20), max(20, covers_limit - 20)
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "replace")) // 2
+
+
+def _cut(text: str, limit: int, what: str) -> tuple[str, str]:
+    """(the quote as typed, the note saying where the rest is)."""
+    line = _one_line(text)
+    if _units(line) <= limit:
+        return line, ""
+    line = line[:limit]
+    while _units(line) >= limit:
+        line = line[:-1]
+    return line + "…", f" (cut, full {what} in the file)"
 
 
 def _one_line(text: str) -> str:

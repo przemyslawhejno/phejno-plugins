@@ -20,8 +20,9 @@ Needs `herdr`, `claude` (signed in, with the herdr integration hook installed), 
 | `midturn` | a report in the middle of the assistant's turn is not lost | 1 |
 | `compact` | a report after `/compact` wakes it | 1 |
 | `resume` | after `/exit` and `--resume` the register follows, the digest is given, the event left meanwhile arrives | 1 |
+| `adopt` | a session at work is adopted by name: rules, reports, no approval, its work goes on; then `approve`, `brief`, `done`; a second session gets nothing typed | 3 |
 | `draft` | a draft in the worker stays untouched and the message goes out once it is cleared; how a scrolled pane reads | 2 |
-| `paste` | a doorbell left unsubmitted gets its Enter, also one long enough to collapse to `[Pasted text]`; a long one typed by `flush` arrives | 1 |
+| `paste` | a doorbell left unsubmitted gets its Enter, also that of a 2000-character approval; the latter typed by `flush` arrives | 1 |
 | `dialog` | a question with descriptions and a wrapped label parses, is shown and answered on the owner's word | 2 |
 | `trust` | a folder-trust prompt is reported, the brief stays queued | 2 |
 | `gone` | the worker's Claude exits: `pane_closed` wakes the assistant; notes what becomes of the session name | 2 |
@@ -45,6 +46,4 @@ A wrapper named `claude` comes first in `PATH` of the test server, so both the s
 
 ## Last result
 
-2026-12-31, herdr 0.9.5, Claude Code 2.1.358, all scenarios in one run: 12 passed, 1 failed.
-
-`paste` fails: a long doorbell that is left in the composer collapses to `[Pasted text #N]`, `deliver._settle` takes that for a draft and sends no Enter, so the message stays `sending`. A long doorbell typed by `flush` in the ordinary way is delivered.
+2026-12-31, herdr 0.9.5, Claude Code 2.1.358. All scenarios but `adopt` in one run: 12 passed, `paste` failed (a long doorbell left unsubmitted collapsed to `[Pasted text #N]`). After the doorbell was bounded: `paste`, `adopt` and `report` passed; the other scenarios were not run again.
