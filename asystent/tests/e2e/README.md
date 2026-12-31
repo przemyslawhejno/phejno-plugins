@@ -8,7 +8,7 @@ asystent/tests/e2e/run.sh question     # one, or several, by name
 asystent/tests/e2e/run.sh --list
 ```
 
-Each scenario prints `PASS` or `FAIL <reason>` with its duration; `NOTE` lines record what was observed. The exit status is 1 when any fails. The register, event log, messages, transcripts, pane screens and git history of a failed scenario stay in the evidence folder it names under `/tmp`; a run with no failure removes the folder.
+Each scenario prints `PASS` or `FAIL <reason>` with its duration; a failed run in which the permission check denied a command says `denied by the permission check: <command>` first; `NOTE` lines record what was observed. The exit status is 1 when any fails. The register, event log, messages, transcripts, pane screens and git history of a failed scenario stay in the evidence folder it names under `/tmp`; a run with no failure removes the folder.
 
 Needs `herdr`, `claude` (signed in, with the herdr integration hook installed), `git` and `python3`; `techlead` also needs the installed `tech-lead` plugin.
 
@@ -46,6 +46,6 @@ A wrapper named `claude` comes first in `PATH` of the test server, so both the s
 
 ## Last result
 
-2026-12-31, herdr 0.9.5, Claude Code 2.1.358, after the second fix round: `esc` 3 of 3, `question` 3 of 3, `midturn` 3 of 3, `adopt` 2 of 3, `report` and `withdraw` 1 of 1; the other scenarios were not run on this code.
+2026-12-31, herdr 0.9.5, Claude Code 2.1.358, after the third fix round: `adopt` 2 of 3 (the third: auto mode paused the adopted session's `report received` twice and the session gave up), `compact`, `resume` and `report` 1 of 1. After the second fix round: `esc`, `question` and `midturn` 3 of 3, `withdraw` 1 of 1. The other scenarios were not run on this code.
 
 The auto-mode classifier now and then stops a command, also the first one after Esc; a scenario can fail for that alone.

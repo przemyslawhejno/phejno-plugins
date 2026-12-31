@@ -49,7 +49,7 @@ A wake-up comes from the plugin's Stop hook, also in the middle of your turn, wh
 |---|---|
 | `question` | Deciding |
 | `blocked` | Remove the cause if it is technical. A case for the owner: ask them. A relayed approval not accepted: Requirements and approval |
-| `done` | Check that the evidence exists (commit or tag with `git` in the project, or the file) and matches the approved requirements, and where the project releases, that the release is there. Only then tell the owner and `close`. Missing: `send` the session what is missing, or ask the owner when the session cannot supply it; the event then counts as acted on: `ack` it and leave the assignment open |
+| `done` | Check that the evidence exists (commit or tag with `git` in the project, or the file) and matches the approved requirements, and where the project releases, that the release is there. Only then tell the owner and `close`. Missing: `send` the session what is missing, or ask the owner when the session cannot supply it; the event then counts as acted on: `ack` it and leave the assignment open. A `done` or `failed` marked "about earlier work": `ack` it, leave the assignment open and send nothing again. Marked "not acknowledged": check which work it reports before acting on it |
 | `failed` | Read why; `send` how to go on, or ask the owner |
 | `unexpected` | A report from a pane or session that is not the assignment's. It changes nothing and is not the worker's word; find out what runs there |
 | `pane_blocked` | Dialogs |

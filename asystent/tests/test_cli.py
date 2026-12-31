@@ -866,6 +866,41 @@ class ReportTest(Case):
         self.assertEqual(self.calls("pane", "report-metadata")[-1][2], "w3:p1")
         self.assertNotIn("unexpected", self.report("progress", "fala 4", session="x"))
 
+    def test_a_done_from_before_the_latest_message_was_acknowledged_says_so(self):
+        store.add_message("A1", "message", "x")
+        earlier = "(reported before message 1 was acknowledged: about earlier work)"
+        unclear = "(message 1 not acknowledged; check which work this is about)"
+
+        def shown() -> str:
+            out = self.ok("show", "A1")
+            return next(line for line in out.splitlines() if line.startswith("last report"))
+
+        self.report("done", "w 1a2b3c4")  # the message still waits to be typed
+        self.assertEqual(shown(), f"last report: done {earlier}: w 1a2b3c4")
+        store.set_message("A1", 1, state="sending", typed_at=T0 + 10)
+        self.assertIn(earlier, shown())
+        store.set_message("A1", 1, state="sent", typed_at=T0 - 10)  # no `received`, then `done`
+        self.assertEqual(shown(), f"last report: done {unclear}: w 1a2b3c4")
+        self.report("received", "mam", "--message", "1")
+        self.report("done", "w 2b3c4d5")
+        self.assertEqual(shown(), "last report: done: w 2b3c4d5")
+        digest = self.ok("start")
+        self.assertIn(f"#1 A1 done {earlier}: w 1a2b3c4", digest)
+        self.assertIn("#3 A1 done: w 2b3c4d5", digest)
+
+    def test_only_done_and_failed_are_marked_and_only_against_work_that_was_ordered(self):
+        for n, kind in enumerate(("adoption", "message"), 1):
+            store.add_message("A1", kind, "x")
+        store.set_message("A1", 2, state="dropped")
+        self.report("done", "w 1a2b3c4")
+        self.assertNotIn("(re", self.ok("show", "A1"))
+        store.add_message("A1", "message", "x")
+        for kind, marked in (("progress", False), ("question", False), ("failed", True)):
+            self.report(kind, "x")
+            with self.subTest(kind):
+                self.assertEqual("about earlier work)" in self.ok("show", "A1").split(
+                    "last report")[1].splitlines()[0], marked)
+
     def test_a_report_on_a_closed_assignment_is_told_so(self):
         store.close_assignment("A1")
         self.assertIn("A1 is closed", self.report("progress", "x"))

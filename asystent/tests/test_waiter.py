@@ -284,6 +284,15 @@ class WakeTest(WaitCase):
         self.assertEqual(store.unacked()[0]["woken_at"], self.clock)
         self.assertIsNone(self.watcher())
 
+    def test_the_wake_marks_a_done_from_before_the_queued_message(self):
+        self.agents = [agent(status="working")]
+        aid = self.new()
+        store.add_message(aid, "message", "x")
+        store.add_event(aid, "done", "gotowe")
+        _, text = self.wait()
+        self.assertIn("#1 A1 session docs done (reported before message 1 was acknowledged: "
+                      "about earlier work): gotowe", text)
+
     def test_a_waiter_whose_record_is_cleared_leaves_without_waking(self):
         self.agents = [agent()]
         aid = self.new()
@@ -601,7 +610,7 @@ class DeliveryAndSocketTest(WaitCase):
     def test_reports_wake_before_any_delivery_is_tried(self):
         self.queue(EMPTY)
         store.add_event("A1", "done", "gotowe")
-        self.assertIn(" done: ", self.wait()[1])
+        self.assertIn(" done (reported before message 1 ", self.wait()[1])
         self.assertEqual(self.typed, [])
 
     def test_a_new_pane_is_subscribed(self):

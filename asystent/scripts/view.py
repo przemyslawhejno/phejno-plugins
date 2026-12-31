@@ -133,11 +133,32 @@ def unadopted(reg: dict, agents: list[dict]) -> list[str]:
             for a in others if a.get("agent") == "claude" and a not in taken]
 
 
+def timing(assignment: dict, event: dict) -> str:
+    """For a `done` or `failed` that may not be about what was ordered last: a note saying so."""
+    if event["kind"] not in ("done", "failed"):
+        return ""
+    ordered = [m for m in assignment["messages"]
+               if m["kind"] in ("brief", "approval", "message") and m["state"] != "dropped"]
+    if not ordered:
+        return ""
+    message = ordered[-1]
+    if message["state"] == "received":
+        earlier = event["seq"] < message.get("received_seq", 0)
+    else:
+        earlier = message["state"] == "queued" or event["time"] < (message.get("typed_at") or 0)
+        if not earlier:
+            return f" (message {message['n']} not acknowledged; check which work this is about)"
+    if earlier:
+        return f" (reported before message {message['n']} was acknowledged: about earlier work)"
+    return ""
+
+
 def full(aid: str, assignment: dict) -> str:
     """Everything recorded about one assignment."""
     report = assignment["last_report"]
     file = f" (file: {one_line(report['file'], EVENT_WIDTH)})" if report and report["file"] else ""
-    last = f"{report['kind']}: {verbatim(report['text'])}{file}" if report else "-"
+    last = (f"{report['kind']}{timing(assignment, report)}: {verbatim(report['text'])}{file}"
+            if report else "-")
     lines = [DATA_NOTE, f"{aid} {one_line(assignment['title'], EVENT_WIDTH)}",
              f"state: {assignment['state']}",
              f"project: {one_line(assignment['project'], EVENT_WIDTH) or '-'}",
@@ -212,7 +233,9 @@ def _items(reg: dict) -> dict[str, list[tuple[str | None, str, bool]]]:
         # the owner's own words are kept whole and on a line of their own
         said = verbatim(event["text"]) if event["kind"] == "answer" \
             else one_line(event["text"], EVENT_WIDTH)
-        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}: {said}{file}",
+        assignment = reg["assignments"].get(event["aid"])
+        about = timing(assignment, event) if assignment else ""
+        events.append((event["aid"], f"#{event['seq']} {source} {event['kind']}{about}: {said}{file}",
                        event["kind"] in store.WAKE_KINDS))
     by_age = {name: [item for _, item in sorted(found, key=lambda pair: pair[0])]
               for name, found in (("questions", questions), ("approvals", approvals),

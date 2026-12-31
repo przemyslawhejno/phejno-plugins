@@ -379,8 +379,11 @@ def report(args) -> None:
         # its own kind: it wakes the assistant and applies to nothing
         kind, text = "unexpected", f"(unexpected pane {pane_id or 'none'}) {kind}: {text}"
     seq = store.add_event(args.aid, kind, text, file=file, pane=pane_id)
-    if expected and args.message is not None:
-        store.set_message(args.aid, args.message, state="received")
+    if expected and args.message is not None \
+            and any(m["n"] == args.message and m["state"] != "received"
+                    for m in assignment["messages"]):
+        # where in the log it was acknowledged: a `done` before that is about earlier work
+        store.set_message(args.aid, args.message, state="received", received_seq=seq)
     print(f"Recorded #{seq} for {args.aid}."
           + ("" if expected else " Marked: unexpected pane, so it changes nothing.")
           + (f" {args.aid} is closed." if assignment["state"] == "closed" else ""))

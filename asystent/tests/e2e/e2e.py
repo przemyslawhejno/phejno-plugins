@@ -51,6 +51,11 @@ def one(name: str, evidence: Path) -> int:
             try:
                 for denied in rig.denials():
                     note(f"stopped by the auto-mode classifier: {denied}")
+                refused = rig.denials(final=True)
+                if reason and refused:
+                    # so that it is not taken for a fault of the plugin
+                    reason = (f"denied by the permission check: {refused[0]}; "
+                              f"then: {reason.splitlines()[0]}")
                 if reason:
                     rig.keep(evidence / name, reason)
             except Exception:
