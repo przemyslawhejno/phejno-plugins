@@ -96,3 +96,9 @@ Tasks done: 9
 Timing: Task 9 0.6s, checks 68.7s
 Task 9: Ruling: new command `withdraw <aid>` for taking an approval back in every state — three cases in the text were too easy to get wrong — small change in commands.py and store.py, reviewed with this task.
 Task 9: Ruling: when a session does not accept the relayed approval, the owner types it there; the assistant never repeats or rewords it (R6a).
+
+## 2026-12-31 wave 6
+Tasks done: 10
+Timing: Task 10 0.4s, checks 60.8s
+Task 10: Ruling: two copies of the plugin (herdr's and Claude's) may replace each other's notifier once per herdr start — one runs at a time and it settles at the next hook — cost: none seen.
+Task 11: Ruling: the run never accepts a folder-trust prompt; it only checks that the prompt is reported — trust is the owner's decision — cost: delivery after acceptance is proven by the unit test only. Throwaway projects go under ~/Developement/local, which is trusted.
