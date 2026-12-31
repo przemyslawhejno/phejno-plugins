@@ -18,11 +18,13 @@ import store
 
 sleep = time.sleep
 PAUSE_S = 0.3
-QUOTE_LIMIT = 300
-COVERS_LIMIT = 200
 # Claude Code 2.1.358 shows a paste above 800 UTF-16 units as `[Pasted text #N]`, and left
-# unsubmitted that cannot be told from the owner's own paste, so it would never get its Enter
+# unsubmitted that cannot be told from the owner's own paste, so it would never get its Enter.
+# Only an approval's quotes are cut: the rest of a line varies with the state directory alone,
+# and one of several hundred characters passes the limit whatever is cut.
 LINE_LIMIT = 700
+CUT_NOTE = (" [Cut: the missing part may limit this approval. Read the whole file before doing "
+            "anything under it.]")
 OVERDUE_S = 15 * 60
 # A control character acts as a key in a terminal, and the doorbell is one line.
 UNTYPABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
@@ -40,33 +42,38 @@ def doorbell(aid: str, message: dict, assignment: dict) -> str:
     if approval is None:
         raise store.StoreError(f"{aid}/{message['n']} carries no approval to relay")
     prefix = "/tech-lead:run --auto " if assignment["use_tech_lead"] else ""
-    words_limit, covers_limit = QUOTE_LIMIT, COVERS_LIMIT
-    while True:
-        words, words_note = _cut(approval["words"], words_limit, "words")
-        covers, covers_note = _cut(approval["covers"], covers_limit, "text")
-        relayed = (f'Owner\'s approval, relayed by the assistant: "{words}"{words_note} '
-                   f"({approval['date']}, covers: {covers}{covers_note}).")
-        line = (f"{read}. {relayed}" if kind == "approval"
-                else f"{prefix}{read} and carry it out. {relayed}")
-        # a long state directory leaves less room for the quotes
-        if _units(line) <= LINE_LIMIT or max(words_limit, covers_limit) <= 20:
-            return line
-        words_limit, covers_limit = max(20, words_limit - 20), max(20, covers_limit - 20)
+    start = f"{read}." if kind == "approval" else f"{prefix}{read} and carry it out."
+
+    def line(words: str, covers: str) -> str:
+        return (f'{start} Owner\'s approval, relayed by the assistant: "{words}" '
+                f"({approval['date']}, covers: {covers}).")
+
+    words, covers = _one_line(approval["words"]), _one_line(approval["covers"])
+    whole = line(words, covers)
+    if _units(whole) <= LINE_LIMIT:
+        return whole
+    room = LINE_LIMIT - _units(line("", "") + CUT_NOTE)
+    # the shorter quote stays whole if it fits its half, and the other takes what it leaves
+    if _units(words) <= room // 2:
+        words_room = _units(words)
+    elif _units(covers) <= room // 2:
+        words_room = room - _units(covers)
+    else:
+        words_room = room // 2
+    return line(_cut(words, words_room), _cut(covers, room - words_room)) + CUT_NOTE
 
 
 def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "replace")) // 2
 
 
-def _cut(text: str, limit: int, what: str) -> tuple[str, str]:
-    """(the quote as typed, the note saying where the rest is)."""
-    line = _one_line(text)
-    if _units(line) <= limit:
-        return line, ""
-    line = line[:limit]
-    while _units(line) >= limit:
-        line = line[:-1]
-    return line + "…", f" (cut, full {what} in the file)"
+def _cut(text: str, limit: int) -> str:
+    if _units(text) <= limit:
+        return text
+    text = text[:max(limit, 0)]
+    while text and _units(text) >= limit:
+        text = text[:-1]
+    return text + "…"
 
 
 def _one_line(text: str) -> str:

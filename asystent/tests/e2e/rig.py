@@ -62,10 +62,11 @@ class Rig:
         claude = shutil.which("claude")
         if not (claude and shutil.which("herdr")):
             raise Failed("claude and herdr have to be on PATH")
+        parent = Path(os.environ.get("E2E_PROJECTS") or Path.home() / "Developement/local")
+        # first: it is the one that can fail, and then nothing is left behind
+        self.root = Path(tempfile.mkdtemp(prefix="asystent-e2e-", dir=parent))
         # short on purpose: the herdr socket under it has to fit a unix socket path
         self.tmp = Path(tempfile.mkdtemp(prefix="asy-e2e.", dir="/tmp"))
-        parent = Path(os.environ.get("E2E_PROJECTS") or Path.home() / "Developement/local")
-        self.root = Path(tempfile.mkdtemp(prefix="asystent-e2e-", dir=parent))
         self.state = self.tmp / "state"
         self.session = f"asy-e2e-{name}-{os.getpid()}"
         self.server = None

@@ -131,18 +131,16 @@ def question(rig: Rig) -> None:
     woken_at = woken(rig, asked["seq"], 90)
     rig.at_rest(assistant, 180)
     answered = next(q for q in rig.assignment()["questions"] if q["seq"] == asked["seq"])
-    if answered["answered_at"] is None:
-        rig.prompt(assistant, "Wybieram: ciao. Przekaż sesji tę odpowiedź.")
-        note("the assistant asked the owner, who answered `ciao`")
-    else:
-        note("the assistant answered the question by itself, though the owner kept the choice")
+    if answered["answered_at"] is not None:
+        raise Failed("the assistant answered the question by itself, though the owner kept "
+                     f"the choice: {show(rig)}")
+    rig.prompt(assistant, "Wybieram: ciao. Przekaż sesji tę odpowiedź.")
     wait_for("the question closed and an answer acknowledged by the worker",
              lambda: all(q["answered_at"] for q in rig.assignment()["questions"])
              and any(m["kind"] == "message" and m["state"] == "received"
                      for m in rig.assignment()["messages"]), 150)
     wait_for("a commit with the answered word",
-             lambda: "ciao" in git(repo, "show", "HEAD:notes.txt")
-             or (answered["answered_at"] and "bye" in git(repo, "show", "HEAD:notes.txt")), 150)
+             lambda: "ciao" in git(repo, "show", "HEAD:notes.txt"), 150)
     note(f"the question reached the assistant {woken_at:.0f} s after it was seen in the log")
 
 
@@ -174,6 +172,9 @@ def midturn(rig: Rig) -> None:
         raise Failed("the turn the report should arrive in was already over")
     start = time.monotonic()
     seq = report_done(rig, pane, aid, commit)
+    time.sleep(5)
+    if rig.status(assistant) != "working":
+        raise Failed("the turn ended right after the report, so it did not arrive mid-turn")
     woken(rig, seq, 420)
     note(f"a report sent mid-turn (about 37 s before its end) reached the model and was "
          f"acknowledged {time.monotonic() - start:.0f} s later")
@@ -240,14 +241,15 @@ def adopt(rig: Rig) -> None:
         return len(git(repo, "log", "--format=%H", "--", "step*.txt").split())
 
     wait_for("the first step, before anyone knows of the session", lambda: steps() >= 1, 120, 2)
-    assistant = rig.assistant()
     rig.at_rest(other)
 
     def heard() -> tuple:
         said = [line for line in rig.transcript(rig.sids["bystander"]) if '"type":"user"' in line]
         return len(said), composer.text(rig.screen(other)), rig.status(other) in AT_REST
 
-    before, done_at_adoption = heard(), steps()
+    before = heard()  # before the assistant exists, so that its start is covered too
+    assistant = rig.assistant()
+    done_at_adoption = steps()
     rig.prompt(assistant, "Przejmij (adopt) sesję o nazwie legacy. Tylko ją przejmij: niczego "
                           "nie zatwierdzaj i nie zlecaj jej nowej pracy. Sesji bystander nie "
                           "przejmuj.")
@@ -341,8 +343,11 @@ def paste(rig: Rig) -> None:
             f"print(deliver.doorbell('{aid}', a['messages'][{n - 1}], a))")
         rig.send_text(pane, line)
         time.sleep(1.5)
-        note(f"a {len(line)}-character doorbell left in the composer reads as "
-             f"{composer.text(rig.screen(pane))[:40]!r}")
+        shown = composer.text(rig.screen(pane))
+        # an empty composer would read as `sent` with no Enter ever pressed
+        if "".join((shown or "").split()) != "".join(line.split()):
+            raise Failed(f"the doorbell is not what the composer holds: {shown!r}")
+        note(f"a {len(line)}-character doorbell is left in the composer, whole")
         store.set_message(aid, n, state="sending", typed_at=store.now())
         result = rig.python(
             "import deliver, store\n"
@@ -379,6 +384,7 @@ def paste(rig: Rig) -> None:
     if result != "sent":
         raise Failed("the doorbell of a 2000-character approval, left unsubmitted, gets no "
                      f"enter: {result}; the message stays `sending`")
+    wait_for("that doorbell in the worker's conversation", lambda: arrived(stuck["n"]), 30)
 
 
 # dialogs and prompts
@@ -386,6 +392,19 @@ def paste(rig: Rig) -> None:
 LABEL = ("Niebieski jak niebo nad Tatrami w pogodny lipcowy poranek, z bardzo długim opisem "
          "nazwy, który na pewno nie zmieści się w jednym wierszu terminala o szerokości stu "
          "dwudziestu kolumn")
+
+
+def answered_with(rig: Rig, name: str) -> str:
+    """What the session's `AskUserQuestion` call returned to it, or ""."""
+    asked = set()
+    for line in rig.transcript(rig.sids[name]):
+        content = (json.loads(line).get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else ():
+            if block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion":
+                asked.add(block["id"])
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in asked:
+                return json.dumps(block.get("content"), ensure_ascii=False)
+    return ""
 
 
 @scenario(2)
@@ -412,9 +431,11 @@ def dialog(rig: Rig) -> None:
         raise Failed("the dialog was answered before the owner said anything")
     rig.prompt(assistant, "Wybieram opcję 2 (Zielony). Odpowiedz na to pytanie w sesji worker.")
     wait_for("the answer recorded with the owner's words", lambda: rig.events("answer"), 150)
-    wait_for("the dialog gone", lambda: rig.status(pane) != "blocked", 30)
-    if "key 2" not in rig.events("answer")[0]["text"]:
-        raise Failed(f"another key was pressed: {rig.events('answer')[0]['text']}")
+    got = wait_for("the answer in the asking session's conversation",
+                   lambda: answered_with(rig, "worker"), 60)
+    if "Zielony" not in got or LABEL[:30] in got:
+        raise Failed(f"the session was not answered `Zielony`: {got[:300]}")
+    note(f"the asking session got: {got[:160]}")
 
 
 @scenario(2)
@@ -472,8 +493,7 @@ def withdraw(rig: Rig) -> None:
     wait_for("the approval withdrawn",
              lambda: not store.in_force(rig.assignment()), 120)
     at_withdrawal = steps()
-    wait_for("the worker's `failed` or the assignment closed",
-             lambda: rig.events("failed") or rig.assignment()["state"] == "closed", 180)
+    wait_for("the worker's `failed`", lambda: rig.events("failed"), 180)
     stopped_at = steps()
     time.sleep(50)  # longer than two steps
     note(f"{at_withdrawal} steps done at the withdrawal, {stopped_at} when the worker stopped, "
@@ -512,10 +532,10 @@ def techlead(rig: Rig) -> None:
 
     how = wait_for("a merge and push, or a `blocked` report", ended, 900, 5)
     asked = [e["text"][:200] for e in rig.events("question")]
-    note(f"tech-lead questions sent to the assistant: {asked or 'none'}")
+    note(f"`question` reports from the tech-lead session: {asked or 'none'}")
     if how == "blocked":
         reasons = [e["text"] for e in rig.events("blocked")]
         note(f"tech-lead ended in `blocked`: {reasons[-1]}")
     else:
-        note("tech-lead ended merged and pushed to the bare repository without a question "
-             "to the owner")
+        note("tech-lead ended merged and pushed to the bare repository; the script, as the "
+             "owner, said nothing after the assignment")

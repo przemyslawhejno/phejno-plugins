@@ -17,6 +17,8 @@ import store
 RULE = "─" * 60
 EMPTY = screen()
 DRAFT = screen("mój szkic")
+CUT = (" [Cut: the missing part may limit this approval. Read the whole file before doing "
+       "anything under it.]")
 DIALOG = "\n".join([RULE, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]) + "\n"
 
 
@@ -123,31 +125,42 @@ class DoorbellTest(DeliverCase):
             f""": "tak rób to teraz 'już'" ({self.date()}, covers: a 'b')."""), line)
         self.assertEqual(line.splitlines(), [line])
 
-    def test_a_quote_above_300_characters_is_cut_and_says_so(self):
-        line, _ = self.build("approval", words="x" * 301)
-        self.assertIn(f'"{"x" * 299}…" (cut, full words in the file) ({self.date()}, covers: ', line)
+    def test_quotes_are_whole_while_the_line_has_room_for_them(self):
+        for case, words, covers in (("long words", "y" * 400, "wymagania"),
+                                    ("long covers", "tak", "z" * 400)):
+            with self.subTest(case=case):
+                line, _ = self.build("approval", words=words, covers=covers)
+                self.assertIn(f'"{words}" (', line)
+                self.assertTrue(line.endswith(f"covers: {covers})."), line)
 
-    def test_a_quote_of_300_characters_is_whole(self):
-        line, _ = self.build("approval", words="y" * 300)
-        self.assertIn(f'"{"y" * 300}" ({self.date()}, covers: ', line)
-
-    def test_covers_above_200_characters_is_cut_and_says_so(self):
-        line, _ = self.build("approval", covers="z" * 201)
-        self.assertIn(f'covers: {"z" * 199}… (cut, full text in the file)).', line)
-
-    def test_the_whole_line_stays_below_the_length_claude_code_collapses(self):
+    def test_cut_quotes_say_that_the_rest_may_limit_the_approval(self):
         """Claude Code 2.1.358 shows a paste above 800 UTF-16 units as `[Pasted text #N]`."""
-        for case, words, covers, folder in (
-                ("long quotes", "x" * 2000, "z" * 2000, "s"),
-                ("a long state directory", "x" * 2000, "z" * 2000, "d" * 200),
-                ("characters of two units", "\U0001F600" * 2000, "\U0001F600" * 2000, "s")):
+        two_units = "\U0001F600" * 2000
+        for case, words, covers, whole in (
+                ("both long", "x" * 2000, "z" * 2000, ()),
+                ("long covers only", "tak", "z" * 2000, ('"tak" (',)),
+                ("long words only", "x" * 2000, "bez druku", ("covers: bez druku)",)),
+                ("characters of two units", two_units, two_units, ())):
+            with self.subTest(case=case):
+                line, path = self.build("brief", words=words, covers=covers, use_tech_lead=True)
+                units = len(line.encode("utf-16-le")) // 2
+                self.assertTrue(690 <= units <= 700, f"{units}: {line}")
+                self.assertTrue(line.endswith(CUT), line)
+                self.assertIn(path, line)
+                self.assertIn("…", line)
+                for part in whole:
+                    self.assertIn(part, line)
+
+    def test_a_long_state_directory_leaves_the_quotes_less_room_but_keeps_the_note(self):
+        for case, folder, limit in (("200 characters", "d" * 200, 700),
+                                    ("past the limit by itself", "/".join(["d" * 200] * 4), None)):
             with self.subTest(case=case), mock.patch.dict(
                     os.environ, {"ASYSTENT_HOME": f"{os.environ['ASYSTENT_HOME']}/{folder}"}):
-                line, path = self.build("brief", words=words, covers=covers, use_tech_lead=True)
-                self.assertLessEqual(len(line.encode("utf-16-le")) // 2, 700, line)
+                line, path = self.build("brief", words="x" * 2000, covers="z" * 2000)
+                self.assertTrue(line.endswith(CUT), line)
                 self.assertIn(path, line)
-                self.assertIn("(cut, full words in the file)", line)
-                self.assertIn("(cut, full text in the file)", line)
+                if limit:
+                    self.assertLessEqual(len(line), limit)
 
     def test_a_message_without_its_approval_copy_is_never_typed(self):
         aid = self.new()
